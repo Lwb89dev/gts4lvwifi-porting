@@ -11,7 +11,7 @@ LTE models (SM-T725) are a different board and are out of scope.
 | M0 to M3: audit, kernel, initramfs, recovery packer | passed, built and checked offline |
 | M4, M5: recovery plan, first boot | passed: a Linux shell on the tablet, return to LineageOS verified |
 | M6: Arch Linux ARM | passed: systemd, SSH over USB and `pacman`. The tablet now boots directly from the ext4 filesystem on `userdata` |
-| M7: hardware | USB networking, battery, modem DSP, Wi-Fi, Bluetooth audio, touch, display, Freedreno/Turnip, protected speakers, sensors, autorotation, reboot and poweroff have passed hardware tests. Both cameras capture raw V4L2 frames. Experimental Venus modules complete H.264 encode and decode in GStreamer. FFmpeg's hardware decoder remains incomplete. The microSD host probes as `mmc1` and awaits a card test. Camera preview, microphones and external headset playback also remain open. Suspend is disabled pending resume support |
+| M7: hardware | USB networking, battery, modem DSP, Wi-Fi, Bluetooth audio, touch, display, Freedreno/Turnip, protected speakers, sensors, autorotation, reboot and poweroff have passed hardware tests. The native installation paired and connected to the development PC over Bluetooth and passed a microSD write/readback with an SDHC card. Both cameras feed a 640×480 Wayland preview through libcamera. The regular Venus modules pass GStreamer H.264 encode/decode and paced FFmpeg hardware decode. Camera controls and recording, microphones and external headset playback remain open. Suspend is disabled pending resume support |
 | M8: Omarchy Mobile | the 12 GiB image pins Omarchy 4.0.6, applies all 27 Omarchy Mobile patches, includes the device Qualcomm packages, and runs the 13-plugin mobile profile, Hyprland, Quickshell, squeekboard and hardware GL/Vulkan on DSI-1. The current native installation has an expanded 51 GiB filesystem. After a controlled reboot it reached an active Wayland session with zero failed systemd units |
 | M9: CI | a static workflow runs on every push; the kernel build stays manual |
 
@@ -107,6 +107,28 @@ The Omarchy build verifies the pinned package versions, SHA-256 sums and pacman
 signatures from `device/gts4lvwifi/rootfs/omarchy-packages.lock`, applies and checks
 the mobile patch series, then runs both rootfs verifiers. The image deliberately
 ships with `root` and `alarm` locked. SSH permits key authentication only.
+
+### Venus smoke test
+
+On the running tablet, load `venus_core` with `modprobe` after
+`gts4lv-firmware.service` is active. Run `scripts/venus-smoke.sh` from the host
+to check H.264 encode, decode and end-of-stream handling over USB SSH. The test
+compares all 60 decoded frames with a software reference. It uses
+`-readrate 1 -fps_mode passthrough` for FFmpeg because unpaced reads can return
+short output. See the [native deployment record](PROGRESS.md#regular-kernel-deployment).
+
+### Camera preview
+
+Run one of these commands from a terminal in the tablet's Wayland session.
+
+```sh
+/usr/local/sbin/gts4lv-camera preview rear
+/usr/local/sbin/gts4lv-camera preview front
+```
+
+The preview uses libcamera's software conversion through PipeWire and opens
+a 640×480 window. Press Ctrl+C in the terminal to stop it. The device rootfs
+loads the system DMA heap at boot and grants access to the active seat.
 
 ## Native installation
 

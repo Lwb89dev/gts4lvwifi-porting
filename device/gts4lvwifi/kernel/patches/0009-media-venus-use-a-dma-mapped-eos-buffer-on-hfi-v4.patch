@@ -1,0 +1,182 @@
+Subject: media: venus: use a DMA-mapped EOS buffer on HFI v4
+
+On the Tab S5e, sending address zero with the HFI v4 end-of-stream
+command stalls the decoder drain and can truncate encoder output.
+Give those sessions a mapped empty input buffer and free it at close.
+Keep the existing EOS address selection for other HFI versions.
+
+Adapted from EMCP333's linux-media patch.
+Link: https://lore.kernel.org/linux-media/20261122-b4-venus-eos-seek-v1-1-2e38912c7cf9@enser.io/
+
+diff --git a/drivers/media/platform/qcom/venus/core.h b/drivers/media/platform/qcom/venus/core.h
+index 46705a666..f46d64263 100644
+--- a/drivers/media/platform/qcom/venus/core.h
++++ b/drivers/media/platform/qcom/venus/core.h
+@@ -457,6 +457,8 @@ enum venus_inst_modes {
+  * @drain_active:	Drain sequence is in progress
+  * @flags:	bitmask flags describing current instance mode
+  * @dpb_ids:	DPB buffer ID's
++ * @eos_va:	CPU address of the empty buffer that carries end-of-stream
++ * @eos_da:	device address of that buffer
+  */
+ struct venus_inst {
+ 	struct list_head list;
+@@ -528,6 +530,8 @@ struct venus_inst {
+ 	bool drain_active;
+ 	enum venus_inst_modes flags;
+ 	struct ida dpb_ids;
++	void *eos_va;
++	dma_addr_t eos_da;
+ };
+
+ #define IS_V1(core)	((core)->res->hfi_version == HFI_VERSION_1XX)
+diff --git a/drivers/media/platform/qcom/venus/helpers.c b/drivers/media/platform/qcom/venus/helpers.c
+index ac859f200..2293a99ec 100644
+--- a/drivers/media/platform/qcom/venus/helpers.c
++++ b/drivers/media/platform/qcom/venus/helpers.c
+@@ -3,9 +3,11 @@
+  * Copyright (c) 2012-2016, The Linux Foundation. All rights reserved.
+  * Copyright (C) 2017 Linaro Ltd.
+  */
++#include <linux/dma-mapping.h>
+ #include <linux/idr.h>
+ #include <linux/list.h>
+ #include <linux/mutex.h>
++#include <linux/sizes.h>
+ #include <linux/slab.h>
+ #include <linux/kernel.h>
+ #include <media/videobuf2-dma-contig.h>
+@@ -1541,6 +1543,39 @@ void venus_helper_buffers_done(struct venus_inst *inst, unsigned int type,
+ }
+ EXPORT_SYMBOL_GPL(venus_helper_buffers_done);
+
++#define VENUS_EOS_BUF_SIZE	SZ_4K
++
++/*
++ * The STOP commands signal end-of-stream with an empty input buffer. Give it
++ * a real, mapped address, as a zero-length buffer queued by userspace has:
++ * SDM845 firmware rejects a made-up one (session error 1001), and the LAST
++ * buffer then never comes back.
++ */
++int venus_helper_eos_buf(struct venus_inst *inst, struct hfi_frame_data *fdata)
++{
++	if (!inst->eos_va) {
++		inst->eos_va = dma_alloc_attrs(inst->core->dev, VENUS_EOS_BUF_SIZE,
++					       &inst->eos_da, GFP_KERNEL, 0);
++		if (!inst->eos_va)
++			return -ENOMEM;
++	}
++	fdata->device_addr = inst->eos_da;
++	fdata->alloc_len = VENUS_EOS_BUF_SIZE;
++	fdata->filled_len = 0;
++	return 0;
++}
++EXPORT_SYMBOL_GPL(venus_helper_eos_buf);
++
++void venus_helper_free_eos(struct venus_inst *inst)
++{
++	if (!inst->eos_va)
++		return;
++	dma_free_attrs(inst->core->dev, VENUS_EOS_BUF_SIZE, inst->eos_va,
++		       inst->eos_da, 0);
++	inst->eos_va = NULL;
++}
++EXPORT_SYMBOL_GPL(venus_helper_free_eos);
++
+ void venus_helper_vb2_stop_streaming(struct vb2_queue *q)
+ {
+ 	struct venus_inst *inst = vb2_get_drv_priv(q);
+diff --git a/drivers/media/platform/qcom/venus/helpers.h b/drivers/media/platform/qcom/venus/helpers.h
+index 358e4f39c..6acae4345 100644
+--- a/drivers/media/platform/qcom/venus/helpers.h
++++ b/drivers/media/platform/qcom/venus/helpers.h
+@@ -10,6 +10,7 @@
+
+ struct venus_inst;
+ struct venus_core;
++struct hfi_frame_data;
+
+ bool venus_helper_check_codec(struct venus_inst *inst, u32 v4l2_pixfmt);
+ struct vb2_v4l2_buffer *venus_helper_find_buf(struct venus_inst *inst,
+@@ -71,4 +72,6 @@ int venus_helper_get_profile_level(struct venus_inst *inst, u32 *profile, u32 *l
+ int venus_helper_set_profile_level(struct venus_inst *inst, u32 profile, u32 level);
+ int venus_helper_set_stride(struct venus_inst *inst, unsigned int aligned_width,
+ 			    unsigned int aligned_height);
++int venus_helper_eos_buf(struct venus_inst *inst, struct hfi_frame_data *fdata);
++void venus_helper_free_eos(struct venus_inst *inst);
+ #endif
+diff --git a/drivers/media/platform/qcom/venus/vdec.c b/drivers/media/platform/qcom/venus/vdec.c
+index 84f43491a..7a4f3c3cb 100644
+--- a/drivers/media/platform/qcom/venus/vdec.c
++++ b/drivers/media/platform/qcom/venus/vdec.c
+@@ -585,19 +585,20 @@ vdec_decoder_cmd(struct file *file, void *fh, struct v4l2_decoder_cmd *cmd)
+ 		fdata.buffer_type = HFI_BUFFER_INPUT;
+ 		fdata.flags |= HFI_BUFFERFLAG_EOS;
+
+-		/* Send NULL EOS addr for only IRIS2 (SM8250),for firmware <= 1.0.87.
+-		 * SC7280 also reports "1.0.<hash>" parsed as 1.0.0; restricting to IRIS2
+-		 * avoids misapplying this quirk and breaking VP9 decode on SC7280.
++		/*
++		 * HFI v4 needs a mapped input buffer. Keep address zero for old
++		 * IRIS2 firmware, since SC7280 can report the same version and
++		 * needs the default dummy address for VP9.
+ 		 */
+-
+-		if ((IS_IRIS2(inst->core) && is_fw_rev_or_older(inst->core, 1, 0, 87))
+-		 || IS_V4(inst->core))
+-			fdata.device_addr = 0;
+-		else
++		if (IS_V4(inst->core))
++			ret = venus_helper_eos_buf(inst, &fdata);
++		else if (!(IS_IRIS2(inst->core) &&
++			   is_fw_rev_or_older(inst->core, 1, 0, 87)))
+ 			fdata.device_addr = 0xdeadb000;
++		if (ret)
++			goto unlock;
+
+ 		ret = hfi_session_process_buf(inst, &fdata);
+-
+ 		if (!ret && inst->codec_state == VENUS_DEC_STATE_DECODING) {
+ 			inst->codec_state = VENUS_DEC_STATE_DRAIN;
+ 			inst->drain_active = true;
+@@ -1779,6 +1780,8 @@ static int vdec_close(struct file *file)
+ 	vdec_pm_get(inst);
+ 	cancel_work_sync(&inst->delayed_process_work);
+ 	venus_close_common(inst, file);
++	/* The session is destroyed, so the firmware can no longer touch it. */
++	venus_helper_free_eos(inst);
+ 	ida_destroy(&inst->dpb_ids);
+ 	vdec_pm_put(inst, false);
+
+diff --git a/drivers/media/platform/qcom/venus/venc.c b/drivers/media/platform/qcom/venus/venc.c
+index c89a7a9da..f1f922dd1 100644
+--- a/drivers/media/platform/qcom/venus/venc.c
++++ b/drivers/media/platform/qcom/venus/venc.c
+@@ -549,13 +549,15 @@ venc_encoder_cmd(struct file *file, void *fh, struct v4l2_encoder_cmd *cmd)
+ 		fdata.buffer_type = HFI_BUFFER_INPUT;
+ 		fdata.flags |= HFI_BUFFERFLAG_EOS;
+ 		if (IS_V4(inst->core))
+-			fdata.device_addr = 0;
++			ret = venus_helper_eos_buf(inst, &fdata);
+ 		else
+ 			fdata.device_addr = 0xdeadb000;
++		if (ret)
++			goto unlock;
+
+ 		ret = hfi_session_process_buf(inst, &fdata);
+-
+-		inst->enc_state = VENUS_ENC_STATE_DRAIN;
++		if (!ret)
++			inst->enc_state = VENUS_ENC_STATE_DRAIN;
+ 	} else if (cmd->cmd == V4L2_ENC_CMD_START) {
+ 		if (inst->enc_state == VENUS_ENC_STATE_DRAIN) {
+ 			ret = -EBUSY;
+@@ -1541,6 +1543,8 @@ static int venc_close(struct file *file)
+
+ 	venc_pm_get(inst);
+ 	venus_close_common(inst, file);
++	/* The session is destroyed, so the firmware can no longer touch it. */
++	venus_helper_free_eos(inst);
+ 	inst->enc_state = VENUS_ENC_STATE_DEINIT;
+ 	venc_pm_put(inst, false);
+

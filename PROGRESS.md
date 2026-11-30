@@ -60,7 +60,7 @@ This is the single narrative of the work performed on the SM-T720. Line-by-line 
 |---|---|---|
 | Arch boot, USB, SSH and networking | Working | Many boots and recovery tests |
 | Wi-Fi (WCN3990) | **Working**: 5 GHz association, DHCP, HTTPS, about 60 Mbit/s, reconnect and automatic reconnect after reboot | Measured; held for five hours |
-| Bluetooth | `hci0`, phone paired and trusted; phone music plays through tablet speakers via PipeWire A2DP | Owner; re-pairing is required on the new image; reconnect after reboot and source mode remain untested |
+| Bluetooth | The native installation paired with the development PC and reconnected on request after a tablet reboot. Phone audio through the tablet speakers was verified on the older file-backed image | Both BlueZ instances reported paired, bonded and connected after the PC reconnected |
 | Modem DSP | Stable and started by a unit | Measured |
 | Battery/charging (SM5705) | Working | Measured |
 | Touch (FTS1BA90A) | Custom interrupt-driven driver; 19,153 evdev events, 173 contacts, up to four fingers; persistent DSI-1 `transform=3` | Owner, `touch-summary.py`, Hyprland capture |
@@ -71,8 +71,8 @@ This is the single narrative of the work performed on the SM-T720. Line-by-line 
 | ADSP | Starts and stops cleanly when handled by name | Measured |
 | SSC sensors | Working after synchronized testing: light, magnetometer, compass, accelerometer and autorotation; no proximity sensor | `ssccli`, D-Bus and live rotation tests |
 | Suspend/resume | Unsupported: s2idle powered the tablet down but did not resume; all systemd sleep modes and the Omamobile menu action are disabled | Live test and `CanSuspend = no` |
-| microSD | Partly working: the Samsung `sdhc_2` host now probes as `mmc1`; card insertion and read/write await a physical card | Live boot, `sdhci_msm 8804000.mmc` and `/sys/class/mmc_host/mmc1` |
-| Cameras and video codec | Both cameras capture raw V4L2 frames. Experimental Venus modules completed H.264 encode and decode through GStreamer. FFmpeg hardware decoding and camera preview remain open | Both sensors streamed to `/dev/null`. The experimental modules twice encoded and decoded 60 of 60 frames with clean pipeline exits and software-identical decoded pixels |
+| microSD | Card insertion, desktop automount, read/write and mount after reboot verified | A 14.9 GiB SDHC card on `mmc1` negotiated SDR104. An 8 MiB write and direct readback had matching SHA-256 |
+| Cameras and video codec | Both cameras feed a 640×480 Wayland preview. The installed Venus modules pass GStreamer H.264 encode/decode and paced FFmpeg hardware decode | Each camera delivered 64 distinct BGRA frames through libcamera and PipeWire. Both Venus decoders returned all 60 frames with software-identical pixels. GStreamer encoded 60 decodable H.264 frames |
 | Poweroff/reboot | Working: reboot returns normally; secure PS_HOLD performs a real shutdown, and a cable-triggered cold boot is intercepted in display-off/USB-off charging mode instead of restarting Omarchy | PMIC reason registers and live poweroff tests |
 | M8 Omarchy | The exact audio-inclusive image passed a clean reinstall, hands-off boot and reboot with systemd running, zero failed units and the mobile graphical/audio stack active | Offline verifiers and live tablet |
 | M9 packages/CI | Partial: build and verification scripts exist; final release workflow remains | Repository |
@@ -120,7 +120,7 @@ completes shutdown and Power continues the normal boot.
 Release builds lock the account passwords and use key-only SSH. Set any graphical unlock password
 locally on the tablet.
 
-On 2026-11-30 the SM-T720 was already running Omarchy with the GPT `userdata` partition
+At the start of testing on 2026-11-30 the SM-T720 was already running Omarchy with the GPT `userdata` partition
 (`/dev/mmcblk0p57`) mounted directly as ext4 at `/`. The expanded filesystem reported 51 GiB with
 41 GiB available. The installed recovery matched the verified local `out/recovery.img` over all
 17,408,000 image bytes (SHA-256 `3a91b1e90c8b01cb16dd9e7e19d84abe483358dfda56e7bd77edaffd5526ab18`).
@@ -131,12 +131,11 @@ Bluetooth and speaker initialization were running. This session read recovery an
 
 ### Next blocks, in order
 
-1. Integrate the tested Venus end-of-stream change into the kernel patch set and verify it in a
-   regular build. Investigate FFmpeg's incomplete decode separately.
-2. Pair the phone again before testing Bluetooth reconnection. The native installation had zero paired
-   devices after reboot. Insert a microSD card to test enumeration and read/write on `mmc1`.
-3. Investigate microphone/headphone support once the ADSP codec path can be tested safely.
-4. Remaining hardware work includes suspend/resume, camera preview, display console and touch after display-off.
+1. Validate camera colour, exposure, rotation and sustained capture, then test recording in an app.
+2. Verify Bluetooth headset playback and phone audio on the native installation. Investigate
+   microphone support once the ADSP codec path can be tested safely.
+3. Extend Venus testing beyond 640×480 H.264 and investigate short output from unpaced FFmpeg.
+4. Remaining hardware work includes suspend/resume, USB host, display console and touch after display-off.
 5. Build and verify the final release artifacts from a clean checkout at the release commit.
 
 The [completion report](docs/PORTING-ROADMAP.md#completion-report) gives the acceptance checks for
@@ -475,3 +474,82 @@ and reported exit status zero. Systemd remained `running` during the test. Logs 
 The final reboot cleared the RAM staging directory and unloaded the experimental modules. The installed
 Venus module files matched all three pre-test SHA-256 hashes. Omarchy returned to its native root and
 an active Wayland session, with zero failed systemd units.
+
+### Regular kernel deployment
+
+Patch `0009` integrates the HFI v4 EOS change. It applies to the pinned sources and passes
+`checkpatch`. The full `scripts/build-kernel.sh` build with GCC 15.3 produced the kernel, DTB
+and 1,538 modules for `7.2.13-gts4lvwifi-venus1-g36f309c07087-dirty`. The native recovery reused the
+existing initramfs userspace tools and included matching early-boot modules. The initramfs and
+recovery verifiers passed.
+
+The new module tree was staged beside the previous one. The three installed Venus modules
+matched the build hashes. The verified rollback copy of the full previous recovery partition
+is under `out/venus-release/prev/`. The new 16,887,808-byte recovery was written to `/dev/mmcblk0p49`
+and read back with SHA-256 `f4d44805d36d061a55155ce0c13bbd21e0a4844cdfea861aae9a0b0a1af07ed6`.
+The new kernel booted the existing native ext4 root, cleared `/boot-attempt` and reached an active
+Wayland session with zero failed units. The live session exposed the protected speaker sink.
+The OpenGL and Vulkan smoke queries reported Freedreno FD615 and Turnip Adreno 615.
+
+After firmware setup, explicit `modprobe` loaded the three Venus modules from the new release's
+installed module tree. GStreamer encoded and decoded all 60 frames and both pipelines exited
+cleanly. FFmpeg 9.0.2's `h264_v4l2m2m` returned 60 software-identical frames from both MP4 and raw
+H.264 in initial runs with `-fps_mode passthrough`. Repeated unpaced raw-stream runs with
+passthrough intermittently returned short output, including 23 and 24 frames in a five-run comparison.
+The five interleaved runs with `-readrate 1 -fps_mode passthrough` each returned 60 software-identical
+frames. The updated `scripts/venus-smoke.sh` passed all three consecutive runs, checking paced
+FFmpeg decode, GStreamer decode and GStreamer encode.
+The cause of the intermittent unpaced runs, higher resolutions, seeking and other codecs remain open.
+Logs and the verified recovery are under `out/venus-release/`.
+
+## microSD and host Bluetooth on the native installation (2026-11-30)
+
+On the `-venus1` kernel the removable slot at `8804000.mmc` detected a 14.9 GiB SDHC card
+in SDR104 mode and the desktop automounted its existing VFAT partition. The test wrote an 8 MiB
+temporary file, called fsync, read it back with direct I/O and matched the SHA-256 of the input.
+The test file was removed and the filesystem synced. This test covered the inserted card and its
+existing filesystem.
+
+The tablet and the development PC paired over classic Bluetooth with matching numeric
+confirmation codes. Both BlueZ instances reported `Paired` and `Bonded`. A manual connection
+from the PC made `Connected` true on both sides. Both adapters finished with discoverability off.
+
+After an orderly tablet reboot, the SDHC card enumerated again and its VFAT filesystem was mounted.
+Both Bluetooth peers retained their bonds. The adapters were disconnected when first checked, then
+the PC connected again without pairing. BlueZ reported `Connected` on both sides and
+`Discoverable` was off. The tablet was running with zero failed systemd units. Logs are under
+`out/microsd-check/` and `out/bluetooth-check/`.
+
+### Camera route follow-up
+
+The camera graph on this boot exposed the two sensor drivers at different I²C adapter numbers
+from those in the installed helper. A dynamic lookup found the rear sensor, but routing returned
+`EBUSY`. On the next boot `csid0` was already linked to the front sensor's PHY when the raw
+helper tried to assign it to the rear sensor. WirePlumber had opened the media graph. The normal
+preview now asks PipeWire for the libcamera node identified by its device-tree sensor path.
+
+## libcamera preview (2026-11-30)
+
+WirePlumber detected both cameras at login. libcamera logged that its software ISP could not
+create a DMA buffer allocator, so the first GStreamer attempts could not negotiate converted
+video. The installed kernel already provided `system_heap` as a module. Loading it exposed
+`/dev/dma_heap/system`, which originally allowed access only to root. [libcamera FAQ](https://libcamera.org/faq.html#why-do-i-need-dma-heaps-or-udmabuf)
+
+After a temporary permission grant for the active Wayland user and a WirePlumber restart, both
+cameras delivered 640×480 BGRA through their libcamera PipeWire nodes. The device overlay now
+loads `system_heap` through modules-load.d and uses a udev `uaccess` rule on that heap. Applying
+the rule after removing the temporary permission restored access through the active seat.
+
+`gts4lv-camera preview rear|front` selects the requested node by device-tree path and sends its
+converted frames to a Wayland window. Hyprland mapped both previews in sequence and the
+Wayland sink logged rendering for each. A separate headless test got 64 complete frames from
+each sensor and found all 64 distinct within each stream. Test images stayed in memory on the
+tablet.
+
+After an orderly reboot into the same native root, `system_heap` was loaded, udev granted
+the active Wayland user access, and both cameras streamed 16 complete BGRA frames without
+manual setup. Hyprland mapped both 15-second previews after the reboot and the owner confirmed
+that both were visible. Systemd reported zero failed units. The USB link took over two minutes
+to return during this reboot. The test results are under `out/camera-check/`.
+
+Colour accuracy, exposure, rotation and long capture sessions still need testing.

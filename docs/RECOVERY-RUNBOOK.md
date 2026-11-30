@@ -173,8 +173,11 @@ These files are in `out/`, which is not in git.
 
 The native recovery mounts GPT `userdata` directly at `/`. Confirm it with
 `findmnt -no SOURCE,FSTYPE /` over SSH. On the SM-T720 tested on 2026-11-30,
-it returned `/dev/mmcblk0p57 ext4`. The locally verified native image
-`out/recovery.img` matched the corresponding bytes read from `recovery`.
+it returned `/dev/mmcblk0p57 ext4`. The locally verified Venus build at
+`out/venus-release/out/recovery.img` matched the bytes read after flashing.
+The full previous recovery partition is backed up at
+`out/venus-release/prev/recovery-before.img`. The matching kernel modules
+remain installed beside the new release's modules.
 
 Use the native recovery image when restoring an existing native installation's
 recovery partition. The older recovery copies in sections 3 and 3c belong to

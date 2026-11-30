@@ -1,0 +1,2 @@
+# Give the active local session access to libcamera's system DMA heap.
+SUBSYSTEM=="dma_heap", KERNEL=="system", TAG+="uaccess"

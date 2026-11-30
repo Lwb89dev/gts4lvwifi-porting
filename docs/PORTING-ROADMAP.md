@@ -16,17 +16,17 @@ later measurements. See [the hardware matrix](HARDWARE-MATRIX.md) and [the live 
 | 0 | Lineage rewriting `recovery`, firmware access, services | done: `recovery` is written after the last Android boot (as for the v6 image); firmware is read from the tablet's partitions; `rmtfs` and `tqftpserv` start the modem at boot |
 | 1 | M7.7 battery | done |
 | 2 | M7.5 Wi-Fi | done, reconnects by itself after a reboot |
-| 3 | M7.1 microSD | host integrated and detected as `mmc1` from Samsung's `sdhc_2` wiring; card insertion and read/write await a physical card |
+| 3 | M7.1 microSD | A 14.9 GiB SDHC card negotiated SDR104, automounted VFAT, passed an 8 MiB direct readback and mounted again after reboot |
 | 4 | M7.4 touch | done through evdev and Hyprland (own driver); the DSI panel uses persistent touch transform 3. Resume after display-off remains open |
 | 5 | M7.6 audio | The protected speakers start before SDDM with a -12 dB hardware ceiling. The internal codec crashes the ADSP and microphone capture is blocked. USB and Bluetooth headset output need their own tests |
 | 6 | M7.2 display | done (colour bars, brightness, about 63 Hz); text console on msm and compositor behaviour open |
 | 7 | M7.3 GPU | done: Freedreno `FD615` (OpenGL 4.6 / ES 3.2), Turnip `Adreno 615` (Vulkan 1.3) and Hyprland mobile scan-out on DSI-1 |
 | 8 | M7.8 sensors | working for light, magnetometer, compass and LSM6DSM motion through ADSP SSC; synchronized movement changed both raw acceleration and the proxy orientation. Proximity is not advertised. Device-specific Omarchy autorotation and its touch compensation passed live tests |
 | 9 | M7.9 suspend | tested once: s2idle powered down but could not resume. Suspend/hibernate are blocked by systemd and removed from the Omamobile menu until kernel resume support exists |
-| 10 | M7.10 cameras, video codec | Both cameras capture one raw V4L2 frame after media graph setup. Experimental Venus modules completed H.264 encode and decode in GStreamer. Kernel patch integration, FFmpeg hardware decode, camera preview, conversion and an app remain open |
+| 10 | M7.10 cameras, video codec | The owner confirmed both 640×480 libcamera previews after a reboot. The regular kernel passes H.264 encode and decode in GStreamer and paced FFmpeg hardware decode. Camera image quality, controls and recording remain open |
 | not in the plan | M8 Omarchy Mobile | Running on the tablet with the mobile profile, hardware GPU, Hyprland, Quickshell, squeekboard and calibrated touch. The native root on `userdata` reached the SDDM Wayland session after a controlled reboot with zero failed units |
 | not in the plan | poweroff | working: the PON driver performs secure PS_HOLD shutdown; if attached USB causes a CBL-only cold boot, initramfs enters display-off/USB-off charging mode instead of restarting Omarchy |
-| not in the plan | Bluetooth | Phone audio played through the speakers on the file-backed installation. The native root has zero paired devices. Pair a device before testing reconnection across reboot |
+| not in the plan | Bluetooth | Phone audio played through the speakers on the file-backed installation. The native root paired with the development PC, retained its bond and reconnected on a PC request after reboot |
 
 Open hazards still true: the ADSP must not be running at a reset; hardware numbers (`remoteprocN`, I2C
 bus, interfaces) change between boots; the amplifiers are never played without the protection firmware
@@ -47,7 +47,7 @@ battery and charging, and cable-aware poweroff. These measurements cover the Wi-
 | Native installation and recovery | The expanded native root boots, and the installed recovery matches the local image. One reboot during the Venus trial took about two minutes to reappear over USB | Rebuild from the release commit, verify a fresh native install and image readback, then exercise orderly reboot, cold boot, poweroff with and without USB, and return to the native recovery shell. Record timings and the usable recovery path |
 | Build and release artifacts | The older file-backed closure build passed the rootfs verifiers. Static CI runs on pushes, and the manual kernel workflow produces the kernel and DTB | Build the release kernel and modules, Qualcomm packages, Omarchy image and recovery from one clean checkout. Run the image verifiers and publish the versioned artifacts with SHA-256 and installation instructions. Follow the firmware and licensing rules in [LICENSES.md](LICENSES.md) |
 | Core session on the release image | Native boot and the Wayland session are verified on the installed image. Wi-Fi reconnect and audio also have earlier live evidence | Recheck Wi-Fi autoconnect, USB SSH, display wake and touch, rotation, protected speakers and hardware rendering on the exact release image. Document any remaining limitations alongside the download |
-| Venus in a regular build | The temporary HFI v4 change completed the GStreamer H.264 test twice. FFmpeg's hardware decoder still returned 3 of 60 frames | Integrate the tested change and repeat the pixel comparison, frame counts and clean-exit checks with the regular kernel modules. Keep the FFmpeg limitation documented until an end-to-end test passes |
+| Venus in a regular build | Patch `0009` is integrated and verified on the native installation. The installed modules passed GStreamer H.264 encode/decode and FFmpeg hardware decode with `-readrate 1 -fps_mode passthrough` | Repeat the codec smoke test on the first release image and document the tested format and FFmpeg timing options |
 
 #### Hardware work still open
 
@@ -55,14 +55,13 @@ battery and charging, and cable-aware poweroff. These measurements cover the Wi-
 | --- | --- |
 | Suspend and resume | Find why s2idle fails to wake and verify repeated timed and power-key wake cycles. The current image keeps sleep disabled |
 | Microphones and headsets | Identify and test the tablet's actual microphone routing without triggering the internal-codec ADSP hang. Test playback to Bluetooth and USB headsets separately |
-| microSD and Bluetooth | Insert a card and verify enumeration, read/write and remount. Pair a device on the native root and verify reconnection after reboot. Test Bluetooth source and headset profiles as needed |
-| Cameras and video | Convert the Bayer streams and verify live preview and capture from both cameras in an app. Investigate FFmpeg's V4L2 hardware decode and extend coverage beyond the current 640×480 H.264 clip |
+| Bluetooth profiles | Automatic reconnection and tablet-to-headset playback remain open. Manual PC reconnection after reboot and the microSD smoke test passed |
+| Cameras and video | Test camera colour, exposure, rotation and recording in an app. Investigate intermittent short FFmpeg output at maximum input speed. Extend hardware codec coverage to higher resolutions, seeking and other codecs |
 | Display, touch and USB | Verify touch after display-off and at the edges, text output on the MSM framebuffer, and USB host mode |
 
 For a first release with documented limitations, prioritize the native install/recovery round trip
-and the build artifacts. Suspend, microphone capture and usable camera preview remain the largest
-gaps for a tablet intended for everyday use. microSD and Bluetooth reconnection can be checked
-when the card and a peer device are available.
+and the build artifacts. Suspend, microphone capture and camera recording remain the largest
+gaps for a tablet intended for everyday use.
 
 ## 1. Rules for the hardware work
 

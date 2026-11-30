@@ -12,3 +12,10 @@ omamobile/omamobile-omarchy
 omamobile/omamobile-shell
 # The Tab S5e autorotation client talks to iio-sensor-proxy over Gio D-Bus.
 extra/python-gobject
+# Camera preview uses the libcamera nodes exposed to the Wayland session.
+extra/pipewire-libcamera
+extra/gstreamer
+extra/gst-plugin-pipewire
+extra/gst-plugins-base-libs
+extra/gst-plugins-bad-libs
+extra/jq

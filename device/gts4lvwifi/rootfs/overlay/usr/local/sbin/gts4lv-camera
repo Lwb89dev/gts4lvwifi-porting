@@ -1,16 +1,41 @@
 #!/bin/bash
-# Configure one camera's raw V4L2 route on the Tab S5e.
+# Open a camera preview or configure the diagnostic raw V4L2 route.
 #
+#   gts4lv-camera preview rear|front
 #   gts4lv-camera setup rear|front
 #
-# The media graph is reset at boot.  `setup` only configures its volatile raw
-# route.  A camera application still needs to convert the raw Bayer stream and
-# provide preview/capture UI.
+# Preview uses the desktop session's libcamera graph. Use setup for direct
+# V4L2 diagnostics when the relevant media links are free.
 set -euo pipefail
 
 media=/dev/media0
 
 die() { echo "gts4lv-camera: $*" >&2; exit 1; }
+
+preview() { # <front|rear>
+	local bus target tool
+	case $1 in
+	rear) bus=1 ;;
+	front) bus=0 ;;
+	*) die "camera must be rear or front" ;;
+	esac
+
+	[ -n "${WAYLAND_DISPLAY:-}" ] || die "run preview from the Wayland session"
+	for tool in pw-dump jq gst-launch-1.0; do
+		command -v "$tool" >/dev/null || die "$tool is not installed"
+	done
+
+	target=$(pw-dump | jq -er --arg path "/base/soc@0/cci@ac4a000/i2c-bus@$bus/camera@2d" '
+		[.[] | .info.props? // empty
+		      | select(.["media.class"] == "Video/Source" and .["api.libcamera.path"] == $path)
+		      | .["node.name"] | strings]
+		| if length == 1 then .[0] else empty end
+	') || die "$1 camera is not uniquely available through PipeWire"
+
+	exec gst-launch-1.0 -q -e pipewiresrc "target-object=$target" \
+		'stream-properties=properties,node.dont-fallback=(boolean)true,node.dont-reconnect=(boolean)true' ! \
+		queue ! video/x-raw,width=640,height=480 ! videoconvert ! waylandsink sync=false
+}
 
 set_format() { # <entity> <pad> <width> <height>
 	media-ctl -d "$media" --set-v4l2 "\"$1\":$2 [fmt:SGRBG10_1X10/$3x$4]"
@@ -53,7 +78,9 @@ setup() { # <front|rear>
 	echo "$which raw route ready on $video (${width}x${height}, SGRBG10)"
 }
 
-case ${1:-} in
-setup) [ $# -eq 2 ] || die "usage: gts4lv-camera setup rear|front"; setup "$2" ;;
-*) die "usage: gts4lv-camera setup rear|front" ;;
+[ "$#" -eq 2 ] || die "usage: gts4lv-camera {preview|setup} {rear|front}"
+case $1 in
+preview) preview "$2" ;;
+setup) setup "$2" ;;
+*) die "usage: gts4lv-camera {preview|setup} {rear|front}" ;;
 esac
