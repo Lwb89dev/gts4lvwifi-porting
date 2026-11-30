@@ -4,23 +4,22 @@ Mainline Linux, Arch Linux ARM and Omarchy Mobile for the Samsung
 Galaxy Tab S5e Wi-Fi (`gts4lvwifi`, SM-T720 / SM-T720N, Snapdragon 670). The
 LTE models (SM-T725) are a different board and are out of scope.
 
-## Status, 2026-11-08
+## Status, 2026-11-30
 
 | Milestone | State |
 | --- | --- |
 | M0 to M3: audit, kernel, initramfs, recovery packer | passed, built and checked offline |
 | M4, M5: recovery plan, first boot | passed: a Linux shell on the tablet, return to LineageOS verified |
-| M6: Arch Linux ARM | passed: systemd, ssh over USB, `pacman`; the root image is now v6 |
-| M7: hardware | in progress. Working and tested: USB networking, battery, modem DSP, Wi-Fi (reconnects by itself after a reboot), Bluetooth (phone music through the speakers), touch through evdev and Hyprland, display, Freedreno/Turnip, the four speakers through PipeWire, sensors through ADSP SSC, Omarchy autorotation with calibrated touch, reboot and poweroff. Both cameras capture raw V4L2 frames; the microSD host probes as `mmc1`, while card read/write awaits a physical card. Open: microphones and headphones (the ADSP crashes in the internal codec), camera preview/processing and video decode. Suspend cannot resume on this kernel and is deliberately disabled. Per subsystem: `docs/HARDWARE-MATRIX.md`, `docs/PORTING-ROADMAP.md` |
-| M8: Omarchy Mobile | deployed and boot-tested from a clean checkout of the published commit: the 12 GiB image pins Omarchy 4.0.6, applies all 27 Omarchy Mobile patches, includes the device Qualcomm packages, and runs the 13-plugin mobile profile, Hyprland, Quickshell, squeekboard and hardware GL/Vulkan on DSI-1. The installed rootfs completed a recovery rewrite, verified readback and normal graphical boot with systemd running |
+| M6: Arch Linux ARM | passed: systemd, SSH over USB and `pacman`. The tablet now boots directly from the ext4 filesystem on `userdata` |
+| M7: hardware | USB networking, battery, modem DSP, Wi-Fi, Bluetooth audio, touch, display, Freedreno/Turnip, protected speakers, sensors, autorotation, reboot and poweroff have passed hardware tests. Both cameras capture raw V4L2 frames. Experimental Venus modules complete H.264 encode and decode in GStreamer. FFmpeg's hardware decoder remains incomplete. The microSD host probes as `mmc1` and awaits a card test. Camera preview, microphones and external headset playback also remain open. Suspend is disabled pending resume support |
+| M8: Omarchy Mobile | the 12 GiB image pins Omarchy 4.0.6, applies all 27 Omarchy Mobile patches, includes the device Qualcomm packages, and runs the 13-plugin mobile profile, Hyprland, Quickshell, squeekboard and hardware GL/Vulkan on DSI-1. The current native installation has an expanded 51 GiB filesystem. After a controlled reboot it reached an active Wayland session with zero failed systemd units |
 | M9: CI | a static workflow runs on every push; the kernel build stays manual |
 
-The state in detail, with every measurement and what went wrong, is in
-`PROGRESS.md`; its first section is the handoff (rules, how to work on the tablet, what to do
-next). "Working" above means measured on the
-tablet, with the owner's eyes and ears where a person is the instrument. Display and the
-graphical session and the protected four-speaker PipeWire sink start automatically; the
-automatic amplifier ceiling is -12 dB. Microphone/headphone audio is not considered complete.
+The [completion report](docs/PORTING-ROADMAP.md#completion-report) lists the remaining release and
+hardware work. The [handoff](PROGRESS.md) records the live tests, and the
+[hardware matrix](docs/HARDWARE-MATRIX.md) gives the status of each subsystem. The display,
+graphical session and protected four-speaker PipeWire sink start automatically. The automatic
+amplifier ceiling is -12 dB.
 
 Poweroff programs both PM660-family PON blocks for shutdown. The PMIC restores
 its cable trigger after a complete power cycle, so the initramfs catches the
@@ -72,11 +71,12 @@ Known: after a LineageOS boot, `recovery` may be rewritten by Android
 | `build-packages.sh`, `build-rootfs.sh` | packages and the root image, in aarch64 containers | no |
 | `hw-matrix.py` | what the build has for every enabled device | no |
 | `rootfs-to-tablet.sh`, `rootfs-to-tablet-shell.sh` | copy the root image into userdata through Android or the deliberately stopped initramfs, then record its extents | replaces one file in `/data` |
-| `rootfs-to-tablet-native.sh` | copy a checked root image directly to GPT `userdata` from the recovery shell | destroys Android/Lineage userdata only |
+| `rootfs-to-tablet-native.sh` | copy a checked root image directly to GPT `userdata` from the recovery shell | replaces all data on `userdata`, including any existing native installation |
 | `flash-recovery-adb.sh`, `flash-recovery-shell.sh` | write `recovery` from Android, or from the running tablet | writes `recovery` |
 | `lineage-recovery-check.sh` | read-only: what is in `recovery` and what could rewrite it | no writes (adb root, read) |
 | `sync-modules.sh`, `tablet-deploy.sh` | put modules, overlay and packages on the running Arch | writes `/usr`, `/etc` |
 | `arch-smoke.sh`, `usb-http-proxy.py` | test systemd and `pacman` over the cable | installs one package |
+| `venus-smoke.sh` | test H.264 encode and decode with the already loaded Venus driver | creates temporary synthetic video under `/run` |
 
 ## Build
 

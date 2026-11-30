@@ -6,10 +6,10 @@ were read for ordering and parameters only (their licence is unstated, see
 `LICENSES.md`, so none of their code is copied). Nothing below has been run
 unless it says so.
 
-## 0. Where this stands (2026-11-07)
+## 0. Where this stands (2026-11-30)
 
-Sections 1 to 6 below are the plan as written on 2026-11-04; this table is the result. Details and
-measurements: `HARDWARE-MATRIX.md` and `PROGRESS.md`.
+Sections 1 to 6 preserve the original bring-up plan. The table and the completion report reflect
+later measurements. See [the hardware matrix](HARDWARE-MATRIX.md) and [the live test log](../PROGRESS.md).
 
 | Step | Subsystem | State |
 | --- | --- | --- |
@@ -18,19 +18,51 @@ measurements: `HARDWARE-MATRIX.md` and `PROGRESS.md`.
 | 2 | M7.5 Wi-Fi | done, reconnects by itself after a reboot |
 | 3 | M7.1 microSD | host integrated and detected as `mmc1` from Samsung's `sdhc_2` wiring; card insertion and read/write await a physical card |
 | 4 | M7.4 touch | done through evdev and Hyprland (own driver); the DSI panel uses persistent touch transform 3. Resume after display-off remains open |
-| 5 | M7.6 audio | speakers done and automatic before SDDM (ADSP, LPI pins, protection firmware, -12 dB hardware ceiling, PipeWire and WirePlumber rules); microphones and headphones blocked by the ADSP crash in the internal codec |
+| 5 | M7.6 audio | The protected speakers start before SDDM with a -12 dB hardware ceiling. The internal codec crashes the ADSP and microphone capture is blocked. USB and Bluetooth headset output need their own tests |
 | 6 | M7.2 display | done (colour bars, brightness, about 63 Hz); text console on msm and compositor behaviour open |
 | 7 | M7.3 GPU | done: Freedreno `FD615` (OpenGL 4.6 / ES 3.2), Turnip `Adreno 615` (Vulkan 1.3) and Hyprland mobile scan-out on DSI-1 |
 | 8 | M7.8 sensors | working for light, magnetometer, compass and LSM6DSM motion through ADSP SSC; synchronized movement changed both raw acceleration and the proxy orientation. Proximity is not advertised. Device-specific Omarchy autorotation and its touch compensation passed live tests |
 | 9 | M7.9 suspend | tested once: s2idle powered down but could not resume. Suspend/hibernate are blocked by systemd and removed from the Omamobile menu until kernel resume support exists |
-| 10 | M7.10 cameras, video codec | both cameras capture one raw V4L2 frame after their temporary CSI media graph is configured; preview, conversion and a camera app remain. Venus loads its firmware and modules but currently creates no encoder/decoder video node |
-| not in the plan | M8 Omarchy Mobile | running on the tablet: the 13-plugin mobile profile, hardware GPU, Hyprland, Quickshell, squeekboard and calibrated touch. The rebuilt image passed its offline verifiers and a full reinstall/reboot; SDDM autologin starts the Wayland session hands-off |
+| 10 | M7.10 cameras, video codec | Both cameras capture one raw V4L2 frame after media graph setup. Experimental Venus modules completed H.264 encode and decode in GStreamer. Kernel patch integration, FFmpeg hardware decode, camera preview, conversion and an app remain open |
+| not in the plan | M8 Omarchy Mobile | Running on the tablet with the mobile profile, hardware GPU, Hyprland, Quickshell, squeekboard and calibrated touch. The native root on `userdata` reached the SDDM Wayland session after a controlled reboot with zero failed units |
 | not in the plan | poweroff | working: the PON driver performs secure PS_HOLD shutdown; if attached USB causes a CBL-only cold boot, initramfs enters display-off/USB-off charging mode instead of restarting Omarchy |
-| not in the plan | Bluetooth | done: phone music through the speakers; reconnection after a reboot untested, and the phone must be paired again on v6 |
+| not in the plan | Bluetooth | Phone audio played through the speakers on the file-backed installation. The native root has zero paired devices. Pair a device before testing reconnection across reboot |
 
 Open hazards still true: the ADSP must not be running at a reset; hardware numbers (`remoteprocN`, I2C
 bus, interfaces) change between boots; the amplifiers are never played without the protection firmware
 loaded and a volume read back (`gts4lv-audio`, `gts4lv-tone`).
+
+### Completion report
+
+The SM-T720 boots Omarchy Mobile from ext4 on GPT `userdata`. On the latest verified boot,
+systemd reached `running` with zero failed units, SDDM opened an active Wayland session, and USB SSH
+worked. The display, touchscreen, hardware graphics, autorotation and protected speakers have
+live evidence. Earlier tests also demonstrated Wi-Fi reconnection, Bluetooth audio from a phone,
+battery and charging, and cable-aware poweroff. These measurements cover the Wi-Fi SM-T720 test unit.
+
+#### First release
+
+| Work | Current evidence | Completion check |
+| --- | --- | --- |
+| Native installation and recovery | The expanded native root boots, and the installed recovery matches the local image. One reboot during the Venus trial took about two minutes to reappear over USB | Rebuild from the release commit, verify a fresh native install and image readback, then exercise orderly reboot, cold boot, poweroff with and without USB, and return to the native recovery shell. Record timings and the usable recovery path |
+| Build and release artifacts | The older file-backed closure build passed the rootfs verifiers. Static CI runs on pushes, and the manual kernel workflow produces the kernel and DTB | Build the release kernel and modules, Qualcomm packages, Omarchy image and recovery from one clean checkout. Run the image verifiers and publish the versioned artifacts with SHA-256 and installation instructions. Follow the firmware and licensing rules in [LICENSES.md](LICENSES.md) |
+| Core session on the release image | Native boot and the Wayland session are verified on the installed image. Wi-Fi reconnect and audio also have earlier live evidence | Recheck Wi-Fi autoconnect, USB SSH, display wake and touch, rotation, protected speakers and hardware rendering on the exact release image. Document any remaining limitations alongside the download |
+| Venus in a regular build | The temporary HFI v4 change completed the GStreamer H.264 test twice. FFmpeg's hardware decoder still returned 3 of 60 frames | Integrate the tested change and repeat the pixel comparison, frame counts and clean-exit checks with the regular kernel modules. Keep the FFmpeg limitation documented until an end-to-end test passes |
+
+#### Hardware work still open
+
+| Area | What remains |
+| --- | --- |
+| Suspend and resume | Find why s2idle fails to wake and verify repeated timed and power-key wake cycles. The current image keeps sleep disabled |
+| Microphones and headsets | Identify and test the tablet's actual microphone routing without triggering the internal-codec ADSP hang. Test playback to Bluetooth and USB headsets separately |
+| microSD and Bluetooth | Insert a card and verify enumeration, read/write and remount. Pair a device on the native root and verify reconnection after reboot. Test Bluetooth source and headset profiles as needed |
+| Cameras and video | Convert the Bayer streams and verify live preview and capture from both cameras in an app. Investigate FFmpeg's V4L2 hardware decode and extend coverage beyond the current 640×480 H.264 clip |
+| Display, touch and USB | Verify touch after display-off and at the edges, text output on the MSM framebuffer, and USB host mode |
+
+For a first release with documented limitations, prioritize the native install/recovery round trip
+and the build artifacts. Suspend, microphone capture and usable camera preview remain the largest
+gaps for a tablet intended for everyday use. microSD and Bluetooth reconnection can be checked
+when the card and a peer device are available.
 
 ## 1. Rules for the hardware work
 

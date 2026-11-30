@@ -1,0 +1,69 @@
+#!/bin/bash
+# Test H.264 through the tablet's loaded Venus V4L2 encoder and decoder.
+set -euo pipefail
+
+root=$(CDPATH='' cd -- "$(dirname "$0")/.." && pwd)
+host=${TABLET_IP:-172.16.42.1}
+key=$root/out/keys/gts4lv_ed25519
+known_hosts=${TABLET_KNOWN_HOSTS:-$root/out/keys/known_hosts}
+
+ssh -F /dev/null -i "$key" -o IdentitiesOnly=yes -o BatchMode=yes \
+	-o ConnectTimeout=5 -o UserKnownHostsFile="$known_hosts" \
+	-o StrictHostKeyChecking=yes "root@$host" 'bash -s' <<'TABLET'
+set -euo pipefail
+
+if ! grep -qx 'androidboot.em.model=SM-T720' < <(tr ' ' '\n' </proc/cmdline) ||
+	! grep -q 'GTS4LVWIFI' < <(tr '\0' '\n' </proc/device-tree/model); then
+	echo 'Expected a gts4lvwifi tablet' >&2
+	exit 1
+fi
+for element in h264parse v4l2h264dec v4l2h264enc; do
+	gst-inspect-1.0 "$element" >/dev/null ||
+		{ echo "GStreamer element unavailable: $element" >&2; exit 1; }
+done
+
+work=$(mktemp -d /run/gts4lv-venus-test.XXXXXX)
+trap 'rm -r -- "$work"' EXIT
+frames=60
+width=640
+height=480
+frame_bytes=$((width * height * 3 / 2))
+
+check_decoder() {
+	local code=0 bytes
+
+	ffmpeg -nostdin -v error -f lavfi -i "testsrc2=size=${width}x${height}:rate=30" \
+		-frames:v "$frames" -c:v libx264 -profile:v baseline -preset ultrafast \
+		-f h264 "$work/test.h264" || return 1
+	ffmpeg -nostdin -v error -c:v h264 -i "$work/test.h264" -pix_fmt yuv420p \
+		-f rawvideo "$work/reference.yuv" || return 1
+
+	timeout --kill-after=2 25 gst-launch-1.0 -q filesrc location="$work/test.h264" ! \
+		h264parse ! video/x-h264,stream-format=byte-stream,alignment=au ! \
+		v4l2h264dec ! videoconvert ! video/x-raw,format=I420 ! \
+		filesink location="$work/decoded.yuv" || code=$?
+
+	bytes=$(stat -c '%s' "$work/decoded.yuv" 2>/dev/null) || bytes=0
+	printf 'Decode: %s/%s frames, pipeline exit %s\n' "$((bytes / frame_bytes))" "$frames" "$code"
+	cmp -s "$work/decoded.yuv" "$work/reference.yuv" || return 1
+	echo 'Decoded pixels match the software reference'
+	[ "$code" -eq 0 ]
+}
+
+check_encoder() {
+	local code=0 count
+
+	timeout --kill-after=2 25 gst-launch-1.0 -q videotestsrc num-buffers="$frames" ! \
+		"video/x-raw,format=NV12,width=$width,height=$height,framerate=30/1" ! \
+		v4l2h264enc ! filesink location="$work/encoded.h264" || code=$?
+	count=$(ffprobe -v error -select_streams v:0 -count_frames \
+		-show_entries stream=nb_read_frames -of csv=p=0 "$work/encoded.h264") || return 1
+	printf 'Encode: %s/%s decodable frames, pipeline exit %s\n' "$count" "$frames" "$code"
+	[ "$count" = "$frames" ] && [ "$code" -eq 0 ]
+}
+
+status=0
+check_decoder || status=1
+check_encoder || status=1
+exit "$status"
+TABLET

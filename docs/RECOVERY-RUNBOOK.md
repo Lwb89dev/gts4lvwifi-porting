@@ -1,8 +1,8 @@
 # Recovery runbook
 
 Do not run this until the owner of the tablet says so in that session.
-The scripts in this repo do not flash. The sequence below is the manual
-procedure, and it failed once already.
+The manual procedure below records the first file-backed deployment and its rollback.
+For the current native installation, see [Native installation and recovery](#native-installation-and-recovery).
 
 Risk: `recovery` is replaced. `boot` stays Lineage, but a kernel that
 never opens USB leaves a black screen and no adb. Download mode is the
@@ -168,6 +168,26 @@ old Arch and the new one boots the new:
 
 Do not delete `rootfs-v1.img` until the v6 system has proved itself; deleting it frees 6 GiB.
 These files are in `out/`, which is not in git.
+
+## Native installation and recovery
+
+The native recovery mounts GPT `userdata` directly at `/`. Confirm it with
+`findmnt -no SOURCE,FSTYPE /` over SSH. On the SM-T720 tested on 2026-11-30,
+it returned `/dev/mmcblk0p57 ext4`. The locally verified native image
+`out/recovery.img` matched the corresponding bytes read from `recovery`.
+
+Use the native recovery image when restoring an existing native installation's
+recovery partition. The older recovery copies in sections 3 and 3c belong to
+Lineage or the file-backed Arch setup. Their matching files in Android's original
+`userdata` are gone after native installation. Restoring Lineage recovery alone
+does not recover Android user data. Use `boot-android` from the file-backed
+setup only.
+
+If the boot-attempt marker leaves native recovery at its USB shell, inspect
+that boot's logs before deciding whether to retry or reinstall. Follow the
+[native install procedure](../README.md#native-installation) to reinstall
+from the stopped shell. That procedure replaces the existing filesystem and
+its data.
 
 ## 4. Read ramoops after a failed mainline boot
 

@@ -1,6 +1,6 @@
 # gts4lvwifi port progress
 
-Updated 2026-11-08, branch `feat/gts4lvwifi-mainline-bringup`.
+Updated 2026-11-30, branch `feat/gts4lvwifi-mainline-bringup`.
 This is the single narrative of the work performed on the SM-T720. Line-by-line measurements are in
 `device/gts4lvwifi/NOTES.md`; the rollback runbook is in `docs/RECOVERY-RUNBOOK.md`.
 
@@ -32,7 +32,7 @@ This is the single narrative of the work performed on the SM-T720. Line-by-line 
 - Over USB the tablet is `172.16.42.1`; the PC address is assigned by the tablet's DHCP server:
   `ssh -F /dev/null -i out/keys/gts4lv_ed25519 -o IdentitiesOnly=yes root@172.16.42.1`.
   The key is under ignored `out/`. If Arch does not answer, the initramfs shell is on telnet port 23.
-  To return to Android, run `boot-android` on the tablet.
+  Use `boot-android` only from the file-backed setup.
 - The clock starts in 1977 because the PMIC RTC is not writable. With Wi-Fi,
   `systemd-timesyncd` sets it from NTP in roughly ten seconds. Without Wi-Fi, set it from the PC before
   running `pacman`; traffic can go through `scripts/usb-http-proxy.py`.
@@ -67,12 +67,12 @@ This is the single narrative of the work performed on the SM-T720. Line-by-line 
 | Display (`msm` plus panel) | **Working**: complete SMPTE bars, no visible seam, brightness and refresh tested; text console and compositor off/on remain open | Owner |
 | GPU | **Working**: Freedreno FD615, OpenGL 4.6/ES 3.2, Turnip Vulkan 1.3, no software fallback | `scripts/gpu-smoke.sh` |
 | Speaker audio | **Working** with protection DSP and PipeWire; all four speakers produce sound; the automatic path starts before SDDM with a -12 dB hardware ceiling and 0 analog gain | Owner, PipeWire and I2C registers |
-| Internal codec (microphones/headphones) | **Blocked**: every use crashes the ADSP with an AHB bus hang near `0x62…` | Six crashes measured |
+| Internal codec and microphone capture | **Blocked**: both capture and playback through the internal codec crash the ADSP with an AHB bus hang near `0x62…` | Six crashes measured. Bluetooth and USB headsets use separate paths |
 | ADSP | Starts and stops cleanly when handled by name | Measured |
 | SSC sensors | Working after synchronized testing: light, magnetometer, compass, accelerometer and autorotation; no proximity sensor | `ssccli`, D-Bus and live rotation tests |
 | Suspend/resume | Unsupported: s2idle powered the tablet down but did not resume; all systemd sleep modes and the Omamobile menu action are disabled | Live test and `CanSuspend = no` |
 | microSD | Partly working: the Samsung `sdhc_2` host now probes as `mmc1`; card insertion and read/write await a physical card | Live boot, `sdhci_msm 8804000.mmc` and `/sys/class/mmc_host/mmc1` |
-| Cameras and video codec | Partly working: both cameras capture one raw V4L2 frame after their CSI media graph is configured; preview/conversion and Venus encode/decode remain open | Live V4L2/media graph and one-frame `/dev/null` capture from each sensor |
+| Cameras and video codec | Both cameras capture raw V4L2 frames. Experimental Venus modules completed H.264 encode and decode through GStreamer. FFmpeg hardware decoding and camera preview remain open | Both sensors streamed to `/dev/null`. The experimental modules twice encoded and decoded 60 of 60 frames with clean pipeline exits and software-identical decoded pixels |
 | Poweroff/reboot | Working: reboot returns normally; secure PS_HOLD performs a real shutdown, and a cable-triggered cold boot is intercepted in display-off/USB-off charging mode instead of restarting Omarchy | PMIC reason registers and live poweroff tests |
 | M8 Omarchy | The exact audio-inclusive image passed a clean reinstall, hands-off boot and reboot with systemd running, zero failed units and the mobile graphical/audio stack active | Offline verifiers and live tablet |
 | M9 packages/CI | Partial: build and verification scripts exist; final release workflow remains | Repository |
@@ -95,7 +95,7 @@ This is the single narrative of the work performed on the SM-T720. Line-by-line 
 
 ### Current practical state
 
-The 12 GiB M8 rootfs installed in `/data` contains the patch-compatible,
+The 12 GiB M8 rootfs built for the earlier file-backed deployment contains the patch-compatible,
 cryptographically pinned Omarchy 4.0.6-1, Omarchy Mobile shell 0.2.100, mobile Hyprland 0.57 and
 Mesa/Turnip ALARM 26.2.6. A live session uses DSI-1 at 2560×1600, mobile scale 3, with MSM/FD615,
 Quickshell and squeekboard.
@@ -117,18 +117,30 @@ cable starts a new cold boot despite the runtime trigger mask. A rootfs marker l
 that case and remain in display-off/USB-off charging mode instead of starting Omarchy; removing VBUS
 completes shutdown and Power continues the normal boot.
 
-The rebuilt image has no published or temporary password: both `root` and `alarm` are locked. SSH is
-key-only. The owner still has to set a private `alarm` password locally to unlock the graphical lock
-screen; it must never be sent through chat or committed.
+Release builds lock the account passwords and use key-only SSH. Set any graphical unlock password
+locally on the tablet.
+
+On 2026-11-30 the SM-T720 was already running Omarchy with the GPT `userdata` partition
+(`/dev/mmcblk0p57`) mounted directly as ext4 at `/`. The expanded filesystem reported 51 GiB with
+41 GiB available. The installed recovery matched the verified local `out/recovery.img` over all
+17,408,000 image bytes (SHA-256 `3a91b1e90c8b01cb16dd9e7e19d84abe483358dfda56e7bd77edaffd5526ab18`).
+A controlled reboot into recovery changed the boot ID, returned to the same native root, cleared the
+boot-attempt marker and reached systemd `running` with zero failed units. SDDM opened an active
+Wayland session on seat0. Hyprland, Quickshell, squeekboard, PipeWire, WirePlumber, NetworkManager,
+Bluetooth and speaker initialization were running. This session read recovery and rebooted the native system.
 
 ### Next blocks, in order
 
-1. Commit and publish the guarded initramfs-shell installer and final evidence.
-2. Rebuild once from that exact published commit before declaring a release artifact.
-3. Test Bluetooth reconnection after reboot.
-4. Investigate microphone/headphone support only if the ADSP codec path can be made safe.
-5. Optional hardware work: microSD card read/write, suspend/resume, cameras, video decode, display console and touch
-   resume after display-off.
+1. Integrate the tested Venus end-of-stream change into the kernel patch set and verify it in a
+   regular build. Investigate FFmpeg's incomplete decode separately.
+2. Pair the phone again before testing Bluetooth reconnection. The native installation had zero paired
+   devices after reboot. Insert a microSD card to test enumeration and read/write on `mmc1`.
+3. Investigate microphone/headphone support once the ADSP codec path can be tested safely.
+4. Remaining hardware work includes suspend/resume, camera preview, display console and touch after display-off.
+5. Build and verify the final release artifacts from a clean checkout at the release commit.
+
+The [completion report](docs/PORTING-ROADMAP.md#completion-report) gives the acceptance checks for
+the first release and records the remaining hardware work.
 
 The following historical sections record the evidence that led here.
 
@@ -142,8 +154,8 @@ The first success was a USB shell; display, GPU and touch followed. Linux uses p
 `linux-gts4lv` pinned at `36f309c07087`; Derek Ross's Tensor/Pixel kernel is not used. The Samsung 4.9
 Lineage kernel is reference only. `tools/install-phone` is forbidden because this tablet has no A/B slots.
 
-Only `recovery` and files below `/data` were written. `boot`, `dtbo`, `vbmeta`, `misc`, `userdata`, the
-bootloader and calibration data were not modified. `/data` remains ext4 with file-based encryption.
+The original file-backed deployment wrote `recovery` and files below Android's encrypted `/data`.
+The later native installation replaced the contents of `userdata` with the Arch ext4 filesystem.
 
 ## Build machine and measured tablet
 
@@ -422,16 +434,44 @@ The full command sequence, stop conditions and risks are in `docs/RECOVERY-RUNBO
 
 ## Git and publication
 
-The bring-up branch is `feat/gts4lvwifi-mainline-bringup`. The current porting work was committed and
-pushed normally as `8568ef5e8614ab32323e2482c4396620aab6061d`, authored by
-`Lwb89dev <luigi.antona89@protonmail.com>`. Ignored photos, `src/`, `out/`, temporary files and keys are
-not in GitHub. Do not force-push or publish backup refs.
+The bring-up branch is `feat/gts4lvwifi-mainline-bringup`. The local branch and its remote-tracking
+ref were at `62f7bceef818f37cc5ad721554b6507ca888b244` at the start of the 2026-11-30 session.
 
-## Current handoff
+## Venus on the native installation (2026-11-30)
 
-The core Omarchy Mobile port is usable on the tablet. The exact audio-inclusive image, 13-plugin mobile
-profile, touch, sensors, autorotation, rejected suspend, reboot, cable-aware poweroff, key-only SSH,
-debug-console cleanup and automatic protected speaker path all have live evidence. The owner has a local
-test `alarm` password; it is not recorded here or in Git. The reproducible-release rebuild and publication
-remain, while optional hardware work can continue with Bluetooth reconnection, display-off touch resume,
-microSD, cameras/video and the blocked internal codec.
+After `gts4lv-firmware` exposed the tablet's own `venus.mdt` under the firmware search path,
+`modprobe venus_core` bound `aa00000.video-codec` and registered both V4L2 codec devices.
+The encoder was `/dev/video12` and the decoder was `/dev/video13` on this boot. Both were accessible
+to the active Wayland user. The earlier probe's device listing was limited to the first ten entries.
+
+GStreamer `v4l2h264dec` returned all 60 frames of a synthetic 640×480 H.264 stream. The raw pixels
+matched FFmpeg's software decode byte for byte, but GStreamer timed out after issuing decoder STOP.
+FFmpeg's `h264_v4l2m2m` decoder returned three frames from the same stream and gave a zero exit status.
+GStreamer `v4l2h264enc` produced a stream with 56 decodable frames from 60 inputs. The boot ID stayed the
+same and the kernel log recorded no Venus fault. The measurements used synthetic video in `/run`.
+
+`scripts/venus-smoke.sh` checks the GStreamer decoder's pixels, clean exit, and encoder frame count over
+USB SSH. An [upstream proposal for SDM845](https://lore-kernel.gnuweeb.org/lkml/20261122-b4-venus-eos-seek-v1-1-2e38912c7cf9@enser.io/)
+uses a DMA-mapped empty input buffer to signal end-of-stream. The local experiment applies that approach
+to the HFI v4 paths, where this kernel sends address zero. The three modules compiled with the live
+kernel's configuration and matching vermagic using the workspace's GCC 15.3 toolchain. The original
+kernel was built with GCC 13.3. The experiment is under `out/native-check/venus-backport/`, with an
+apply-checked `hfi-v4-end-of-stream.patch` and three compiled modules. The live run of the smoke test
+reproduced the timeout and short encode with the installed driver.
+
+For the live comparison, the three experimental modules were loaded from `/run` after a fresh boot.
+The first loading attempt stopped when udev loaded the installed encoder and decoder as soon as the
+core registered them. The tablet took about two minutes to return over USB after the following
+reboot. On the next attempt, pausing udev's execution queue during the three `insmod` calls ensured
+that all three modules came from the same build. A transient systemd timer provided a controlled
+reboot if the USB link dropped while userspace was still running.
+
+The experimental modules passed `scripts/venus-smoke.sh` twice. GStreamer decoded all 60 H.264
+frames, produced output byte-identical to software decoding and exited cleanly. The encoder produced
+60 decodable frames and also exited cleanly. FFmpeg's `h264_v4l2m2m` still returned 3 of 60 frames
+and reported exit status zero. Systemd remained `running` during the test. Logs are under
+`out/native-check/venus-live/`.
+
+The final reboot cleared the RAM staging directory and unloaded the experimental modules. The installed
+Venus module files matched all three pre-test SHA-256 hashes. Omarchy returned to its native root and
+an active Wayland session, with zero failed systemd units.
