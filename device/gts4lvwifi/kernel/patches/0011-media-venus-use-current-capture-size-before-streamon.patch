@@ -1,0 +1,90 @@
+Subject: media: venus: validate capture buffers against the new format
+
+After a dynamic resolution change, userspace can allocate and queue
+buffers for the new CAPTURE format before restarting CAPTURE. The old
+firmware output buffer size still applies when the queue is active but
+must not be used to reject buffers on the stopped queue.
+
+Use the negotiated CAPTURE format for buffer size checks before
+STREAMON. This lets a decoder return to a smaller resolution after
+decoding a larger one on the Tab S5e.
+
+diff --git a/drivers/media/platform/qcom/venus/vdec.c b/drivers/media/platform/qcom/venus/vdec.c
+--- a/drivers/media/platform/qcom/venus/vdec.c
++++ b/drivers/media/platform/qcom/venus/vdec.c
+@@ -933,6 +933,20 @@
+ 	return 0;
+ }
+ 
++static unsigned int vdec_capture_size(struct venus_inst *inst)
++{
++	/*
++	 * After CAPTURE STREAMOFF the firmware still has the old OPB size
++	 * until STREAMON configures the new format. Validate new buffers
++	 * against the negotiated format while the capture queue is stopped.
++	 */
++	if (inst->streamon_cap)
++		return venus_helper_get_opb_size(inst);
++
++	return venus_helper_get_framesz(inst->fmt_cap->pixfmt, inst->width,
++					inst->height);
++}
++
+ static int vdec_queue_setup(struct vb2_queue *q,
+ 			    unsigned int *num_buffers, unsigned int *num_planes,
+ 			    unsigned int sizes[], struct device *alloc_devs[])
+@@ -943,8 +957,6 @@
+ 	int ret = 0;
+ 
+ 	if (*num_planes) {
+-		unsigned int output_buf_size = venus_helper_get_opb_size(inst);
+-
+ 		if (q->type == V4L2_BUF_TYPE_VIDEO_OUTPUT_MPLANE &&
+ 		    *num_planes != inst->fmt_out->num_planes)
+ 			return -EINVAL;
+@@ -958,7 +970,7 @@
+ 			return -EINVAL;
+ 
+ 		if (q->type == V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE &&
+-		    sizes[0] < output_buf_size)
++		    sizes[0] < vdec_capture_size(inst))
+ 			return -EINVAL;
+ 
+ 		return 0;
+@@ -1004,9 +1016,7 @@
+ 		break;
+ 	case V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE:
+ 		*num_planes = inst->fmt_cap->num_planes;
+-		sizes[0] = venus_helper_get_framesz(inst->fmt_cap->pixfmt,
+-						    inst->width,
+-						    inst->height);
++		sizes[0] = vdec_capture_size(inst);
+ 		inst->output_buf_size = sizes[0];
+ 		*num_buffers = max(*num_buffers, out_num);
+ 		inst->num_output_bufs = *num_buffers;
+@@ -1437,11 +1447,24 @@
+ 	mutex_unlock(&inst->lock);
+ }
+ 
++static int vdec_buf_prepare(struct vb2_buffer *vb)
++{
++	struct venus_inst *inst = vb2_get_drv_priv(vb->vb2_queue);
++
++	if (V4L2_TYPE_IS_OUTPUT(vb->type))
++		return venus_helper_vb2_buf_prepare(vb);
++
++	if (vb2_plane_size(vb, 0) < vdec_capture_size(inst))
++		return -EINVAL;
++
++	return 0;
++}
++
+ static const struct vb2_ops vdec_vb2_ops = {
+ 	.queue_setup = vdec_queue_setup,
+ 	.buf_init = vdec_buf_init,
+ 	.buf_cleanup = vdec_buf_cleanup,
+-	.buf_prepare = venus_helper_vb2_buf_prepare,
++	.buf_prepare = vdec_buf_prepare,
+ 	.start_streaming = vdec_start_streaming,
+ 	.stop_streaming = vdec_stop_streaming,
+ 	.buf_queue = vdec_vb2_buf_queue,

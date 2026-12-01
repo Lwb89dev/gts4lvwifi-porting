@@ -25,7 +25,7 @@ tablet 'test -c /dev/dri/renderD128' || {
 	exit 1
 }
 
-egl=$(tablet "timeout 20 runuser -u alarm -- env XDG_RUNTIME_DIR=/run/user/1000 eglinfo -B -p surfaceless")
+egl=$(tablet 'timeout 20 runuser -u "$(id -un 1000)" -- env XDG_RUNTIME_DIR=/run/user/1000 eglinfo -B -p surfaceless')
 printf '%s\n' "$egl"
 grep -q 'OpenGL core profile vendor: freedreno' <<<"$egl"
 grep -q 'OpenGL core profile renderer: FD615' <<<"$egl"
@@ -34,7 +34,7 @@ if grep -qi llvmpipe <<<"$egl"; then
 	exit 1
 fi
 
-vk=$(tablet "timeout 25 runuser -u alarm -- env XDG_RUNTIME_DIR=/run/user/1000 vulkaninfo --summary" 2>&1)
+vk=$(tablet 'timeout 25 runuser -u "$(id -un 1000)" -- env XDG_RUNTIME_DIR=/run/user/1000 vulkaninfo --summary' 2>&1)
 printf '%s\n' "$vk"
 grep -q 'deviceName.*Turnip Adreno (TM) 615' <<<"$vk"
 grep -q 'driverName.*turnip Mesa driver' <<<"$vk"

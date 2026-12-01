@@ -1,15 +1,47 @@
 #!/bin/bash
 # Test H.264 through the tablet's loaded Venus V4L2 encoder and decoder.
+# Usage: scripts/venus-smoke.sh [480p|720p|1080p|seek-h264|seek-h265|resize-h264|resize-h265|pace-h264|trace-h264]
 set -euo pipefail
+
+usage() {
+	echo 'Usage: scripts/venus-smoke.sh [480p|720p|1080p|seek-h264|seek-h265|resize-h264|resize-h265|pace-h264|trace-h264]' >&2
+	exit 2
+}
+[ "$#" -le 1 ] || usage
+mode=${1:-480p}
+case $mode in
+480p) width=640; height=480 ;;
+720p) width=1280; height=720 ;;
+1080p) width=1920; height=1080 ;;
+seek-h264|seek-h265|resize-h264|resize-h265|pace-h264|trace-h264) ;;
+*) usage ;;
+esac
 
 root=$(CDPATH='' cd -- "$(dirname "$0")/.." && pwd)
 host=${TABLET_IP:-172.16.42.1}
 key=$root/out/keys/gts4lv_ed25519
 known_hosts=${TABLET_KNOWN_HOSTS:-$root/out/keys/known_hosts}
 
-ssh -F /dev/null -i "$key" -o IdentitiesOnly=yes -o BatchMode=yes \
-	-o ConnectTimeout=5 -o UserKnownHostsFile="$known_hosts" \
-	-o StrictHostKeyChecking=yes "root@$host" 'bash -s' <<'TABLET'
+tablet() {
+	ssh -F /dev/null -i "$key" -o IdentitiesOnly=yes -o BatchMode=yes \
+		-o ConnectTimeout=5 -o UserKnownHostsFile="$known_hosts" \
+		-o StrictHostKeyChecking=yes "root@$host" "$@"
+}
+
+case $mode in
+pace-h264|trace-h264)
+	trace=
+	[ "$mode" != trace-h264 ] || trace=--trace
+	tablet "timeout --kill-after=5 240 python3 - $trace" < "$root/scripts/venus-pace.py"
+	exit
+	;;
+seek-*|resize-*)
+	tablet "timeout --kill-after=5 65 python3 - ${mode%%-*} ${mode#*-}" < "$root/scripts/venus-decode.py"
+	exit
+	;;
+esac
+
+tablet "bash -s -- $width $height" <<'TABLET'
 set -euo pipefail
 
 if ! grep -qx 'androidboot.em.model=SM-T720' < <(tr ' ' '\n' </proc/cmdline) ||
@@ -25,16 +57,19 @@ done
 work=$(mktemp -d /run/gts4lv-venus-test.XXXXXX)
 trap 'rm -r -- "$work"' EXIT
 frames=60
-width=640
-height=480
+width=$1
+height=$2
 frame_bytes=$((width * height * 3 / 2))
+printf 'Venus H.264: %s×%s, 30 fps\n' "$width" "$height"
 
 check_decoded_frames() {
-	local client=$1 output=$2 code=$3 bytes
+	local client=$1 output=$2 code=$3 bytes match=0
 
 	bytes=$(stat -c '%s' "$output" 2>/dev/null) || bytes=0
 	printf '%s decode: %s/%s frames, exit %s\n' "$client" "$((bytes / frame_bytes))" "$frames" "$code"
-	cmp -s "$output" "$work/reference.yuv" || return 1
+	cmp -s "$output" "$work/reference.yuv" || match=$?
+	rm -f -- "$output"
+	[ "$match" -eq 0 ] || return 1
 	echo 'Decoded pixels match the software reference'
 	[ "$code" -eq 0 ]
 }

@@ -21,7 +21,7 @@ preview() { # <front|rear>
 	esac
 
 	[ -n "${WAYLAND_DISPLAY:-}" ] || die "run preview from the Wayland session"
-	for tool in pw-dump jq gst-launch-1.0; do
+	for tool in pw-dump jq python3; do
 		command -v "$tool" >/dev/null || die "$tool is not installed"
 	done
 
@@ -32,9 +32,7 @@ preview() { # <front|rear>
 		| if length == 1 then .[0] else empty end
 	') || die "$1 camera is not uniquely available through PipeWire"
 
-	exec gst-launch-1.0 -q -e pipewiresrc "target-object=$target" \
-		'stream-properties=properties,node.dont-fallback=(boolean)true,node.dont-reconnect=(boolean)true' ! \
-		queue ! video/x-raw,width=640,height=480 ! videoconvert ! waylandsink sync=false
+	exec python3 /usr/lib/gts4lv/camera-preview.py "$1" "$target"
 }
 
 set_format() { # <entity> <pad> <width> <height>

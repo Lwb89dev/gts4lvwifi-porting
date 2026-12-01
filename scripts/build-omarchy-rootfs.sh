@@ -6,7 +6,8 @@ set -euo pipefail
 root=$(CDPATH='' cd -- "$(dirname "$0")/.." && pwd)
 cd "$root"
 
-ROOTFS_VARIANT=omarchy OMARCHY_MOBILE=1 ROOTFS_MB=${ROOTFS_MB:-12288} \
+# The current package set fills 12 GiB through the ext4 reserved blocks.
+ROOTFS_VARIANT=omarchy OMARCHY_MOBILE=1 ROOTFS_MB=${ROOTFS_MB:-16384} \
 	scripts/build-rootfs.sh
 verify_args=()
 if [ -n "${GTS4LV_TEST_ALARM_PASSWORD_FILE:-}" ]; then

@@ -157,6 +157,14 @@ try_arch() {
 		fi
 		return 1
 	fi
+	if [ "$native_root" = yes ]; then
+		release=$(uname -r)
+		if [ ! -s "/mnt/root/usr/lib/modules/$release/modules.dep" ]; then
+			log "arch: no native modules for $release, staying"
+			umount /mnt/root
+			return 1
+		fi
+	fi
 	: > /mnt/root/boot-attempt
 	sync
 	log "GTS4LV-SWITCHROOT"

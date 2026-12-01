@@ -1,0 +1,21 @@
+From: Dmitry Baryshkov <dmitry.baryshkov@oss.qualcomm.com>
+Subject: drm/msm: mark the fbdev framebuffer as system memory
+
+MSM fbdev exposes a virtual GEM mapping through the deferred sysmem fb ops.
+Mark that mapping as system memory so fbcon uses the expected framebuffer
+flags when it draws on msmdrmfb.
+
+Backport of upstream commit ea9dadeac79cef509a4b8b4a3e3b39a741e63313.
+Link: https://lore.kernel.org/r/20260730-drm-msm-fbinfo-virt-v1-1-a27099a6dc58@oss.qualcomm.com
+
+diff --git a/drivers/gpu/drm/msm/msm_fbdev.c b/drivers/gpu/drm/msm/msm_fbdev.c
+--- a/drivers/gpu/drm/msm/msm_fbdev.c
++++ b/drivers/gpu/drm/msm/msm_fbdev.c
+@@ -131,6 +131,7 @@ int msm_fbdev_driver_fbdev_probe(struct drm_fb_helper *helper,
+ 	helper->fb = fb;
+ 
+ 	fbi->fbops = &msm_fb_ops;
++	fbi->flags |= FBINFO_VIRTFB; /* system memory */
+ 
+ 	drm_fb_helper_fill_info(fbi, helper, sizes);
+ 

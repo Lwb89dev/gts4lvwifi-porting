@@ -95,7 +95,7 @@ diff --git a/arch/arm64/boot/dts/qcom/sdm670-samsung-gts4lvwifi.dts b/arch/arm64
 +
  /* Secure-world GPIOs on SDM670 phones; touching them resets the SoC. */
  &tlmm {
---	gpio-reserved-ranges = <0 4>, <81 4>;
+-	gpio-reserved-ranges = <0 4>, <81 4>;
 +	/* GPIO3 is the Samsung microSD card-detect line; 0-2 remain secure-owned. */
 +	gpio-reserved-ranges = <0 3>, <81 4>;
  

@@ -17,7 +17,7 @@ case $root_mode in
 file|native) ;;
 *) echo "GTS4LV_ROOT_MODE must be file or native" >&2; exit 1 ;;
 esac
-archive=$root/out/initramfs.cpio.gz
+archive=${RECOVERY_OUT:-$root/out}/initramfs.cpio.gz
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 
@@ -48,6 +48,7 @@ file "$work/usr/sbin/dmlinear" | grep -q "ARM aarch64"
 file "$work/usr/sbin/dmlinear" | grep -q "statically linked"
 if [ "$root_mode" = native ]; then
 	grep -qx native "$work/etc/gts4lv-root-mode"
+	grep -Fq '/mnt/root/usr/lib/modules/$release/modules.dep' "$work/init"
 elif [ -f "$rootfs_dir/rootfs-extents.txt" ]; then
 	cmp "$rootfs_dir/rootfs-extents.txt" "$work/etc/rootfs-extents.txt"
 fi

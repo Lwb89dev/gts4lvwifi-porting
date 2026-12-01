@@ -1,0 +1,63 @@
+Subject: media: venus: restart capture when output resumes after a seek
+
+A flushing seek can stop both decoder queues and restart CAPTURE before
+OUTPUT. On the Tab S5e, Venus then accepts input without returning any
+decoded frames because vdec_start_capture() deferred sending the queued
+buffers while OUTPUT was stopped.
+
+When OUTPUT resumes, queue the DPB buffers and submit any pending
+CAPTURE buffers if vb2 already invoked its start callback. A CAPTURE
+queue still waiting for its minimum buffers can use its normal start
+path after OUTPUT is running.
+
+Based on the queue restart approach proposed by David Heidelberg.
+Link: https://lore.kernel.org/linux-media/20260928-venus-vdec-eos-v1-2-6e9eb3ce9849@ixit.cz/
+
+diff --git a/drivers/media/platform/qcom/venus/vdec.c b/drivers/media/platform/qcom/venus/vdec.c
+--- a/drivers/media/platform/qcom/venus/vdec.c
++++ b/drivers/media/platform/qcom/venus/vdec.c
+@@ -1127,6 +1127,29 @@
+ 	return ret;
+ }
+ 
++static int vdec_resume_capture_after_seek(struct venus_inst *inst)
++{
++	struct vb2_queue *capture = v4l2_m2m_get_dst_vq(inst->m2m_ctx);
++	int ret;
++
++	/*
++	 * CAPTURE can restart while OUTPUT is stopped. vdec_start_capture()
++	 * then returns without passing the queued buffers to the firmware.
++	 */
++	if (!inst->streamon_cap && !vb2_start_streaming_called(capture))
++		return 0;
++
++	ret = venus_helper_queue_dpb_bufs(inst);
++	if (ret || inst->streamon_cap)
++		return ret;
++
++	ret = venus_helper_process_initial_cap_bufs(inst);
++	if (!ret)
++		inst->streamon_cap = 1;
++
++	return ret;
++}
++
+ static int vdec_start_output(struct venus_inst *inst)
+ {
+ 	int ret;
+@@ -1141,11 +1164,9 @@
+ 		} else {
+ 			inst->codec_state = VENUS_DEC_STATE_DECODING;
+ 
+-			if (inst->streamon_cap) {
+-				ret = venus_helper_queue_dpb_bufs(inst);
+-				if (ret)
+-					return ret;
+-			}
++			ret = vdec_resume_capture_after_seek(inst);
++			if (ret)
++				return ret;
+ 		}
+ 		goto done;
+ 	}

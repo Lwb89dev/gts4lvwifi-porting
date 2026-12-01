@@ -22,7 +22,7 @@ jobs:
       - uses: actions/checkout@v5
 
       - name: Tools
-        run: sudo apt-get update && sudo apt-get install -y shellcheck yamllint gcc-aarch64-linux-gnu
+        run: sudo apt-get update && sudo apt-get install -y shellcheck yamllint gcc-aarch64-linux-gnu e2fsprogs cpio
 
       - name: ShellCheck
         run: |
@@ -44,6 +44,11 @@ jobs:
 
       - name: Recovery packer tests
         run: python3 tests/test-pack-recovery.py
+
+      - name: Native rootfs and recovery transport tests
+        run: |
+          python3 tests/test-native-release.py
+          python3 tests/test-recovery-transport.py
 
       - name: No photo, key or image is tracked
         run: |

@@ -12,7 +12,7 @@ LTE models (SM-T725) are a different board and are out of scope.
 | M4, M5: recovery plan, first boot | passed: a Linux shell on the tablet, return to LineageOS verified |
 | M6: Arch Linux ARM | passed: systemd, SSH over USB and `pacman`. The tablet now boots directly from the ext4 filesystem on `userdata` |
 | M7: hardware | USB networking, battery, modem DSP, Wi-Fi, Bluetooth audio, touch, display, Freedreno/Turnip, protected speakers, sensors, autorotation, reboot and poweroff have passed hardware tests. The native installation paired and connected to the development PC over Bluetooth and passed a microSD write/readback with an SDHC card. Both cameras feed a 640×480 Wayland preview through libcamera. The regular Venus modules pass GStreamer H.264 encode/decode and paced FFmpeg hardware decode. Camera controls and recording, microphones and external headset playback remain open. Suspend is disabled pending resume support |
-| M8: Omarchy Mobile | the 12 GiB image pins Omarchy 4.0.6, applies all 27 Omarchy Mobile patches, includes the device Qualcomm packages, and runs the 13-plugin mobile profile, Hyprland, Quickshell, squeekboard and hardware GL/Vulkan on DSI-1. The current native installation has an expanded 51 GiB filesystem. After a controlled reboot it reached an active Wayland session with zero failed systemd units |
+| M8: Omarchy Mobile | Omarchy 4.0.6 runs the 13-plugin mobile profile, Hyprland, Quickshell, squeekboard and hardware GL/Vulkan on DSI-1. The current native installation has an expanded 51 GiB filesystem and reached an active Wayland session after reboot with zero failed systemd units. The new 16 GiB candidate with 29 Mobile patches passed offline checks and awaits installation |
 | M9: CI | a static workflow runs on every push; the kernel build stays manual |
 
 The [completion report](docs/PORTING-ROADMAP.md#completion-report) lists the remaining release and
@@ -112,10 +112,20 @@ ships with `root` and `alarm` locked. SSH permits key authentication only.
 
 On the running tablet, load `venus_core` with `modprobe` after
 `gts4lv-firmware.service` is active. Run `scripts/venus-smoke.sh` from the host
-to check H.264 encode, decode and end-of-stream handling over USB SSH. The test
-compares all 60 decoded frames with a software reference. It uses
+to check H.264 encode, decode and end-of-stream handling over USB SSH. Pass
+`720p` or `1080p` to test those sizes at 30 fps, or omit the argument for `480p`.
+The test compares all 60 decoded frames with a software reference. It uses
 `-readrate 1 -fps_mode passthrough` for FFmpeg because unpaced reads can return
 short output. See the [native deployment record](PROGRESS.md#regular-kernel-deployment).
+
+Pass `seek-h264` or `seek-h265` to exercise GStreamer seeking on a synthetic 720p MP4.
+The tablet uses PyGObject for the live pipeline and FFmpeg for the software reference.
+These modes check forward and backward seeks, keyframe seeking and playback after
+end-of-stream. [Decoder seeking results](PROGRESS.md#decoder-seeking)
+
+Pass `resize-h264` or `resize-h265` to check a single stream switching from 480p to
+1080p and back. The test verifies both the dimensions and the pixels of all 144 frames.
+[Dynamic resolution test results](PROGRESS.md#dynamic-resolution-changes)
 
 ### Camera preview
 
@@ -126,9 +136,16 @@ Run one of these commands from a terminal in the tablet's Wayland session.
 /usr/local/sbin/gts4lv-camera preview front
 ```
 
-The preview uses libcamera's software conversion through PipeWire and opens
-a 640×480 window. Press Ctrl+C in the terminal to stop it. The device rootfs
-loads the system DMA heap at boot and grants access to the active seat.
+The preview uses a 640×480 libcamera stream through PipeWire and rotates it
+to follow the built-in display while the window is open. Press Ctrl+C in the
+terminal to stop it. The device rootfs loads the system DMA heap, grants access
+to the active seat and selects CPU colour conversion in WirePlumber. The
+sensor colour bars were greyscale with the default EGL conversion and regained
+their colours with the CPU path.
+[Camera test results](PROGRESS.md#colour-conversion)
+
+Capture currently depends on the built-in display being awake. DPMS off can stall a
+running stream. [Display power tests](PROGRESS.md#display-power-and-camera-capture)
 
 ## Native installation
 
@@ -148,9 +165,32 @@ ROOTFS_VARIANT=omarchy scripts/rootfs-to-tablet-native.sh --reboot
 `userdata`, checks its capacity, writes the image only there, and checks the
 exact SHA-256 through the tablet before it reboots. On this tablet it is
 `/dev/mmcblk0p57` (51.2 GiB); it never accepts a manually supplied block node.
-The initial 12 GiB ext4 image can be expanded online once Arch is up with
+The native recovery stays at the USB shell if the installed root has no
+module index for the running kernel release.
+The initial 16 GiB ext4 image can be expanded online once Arch is up with
 `resize2fs /dev/mmcblk0p57`. The recovery shell stays available if a transfer
 is interrupted, but the former Android/Lineage user data cannot be recovered.
+
+Run `scripts/rootfs-to-tablet-native.sh --image PATH --check` with the tablet in
+recovery to verify the model, native boot mode, kernel module release and target
+capacity before writing. It also checks that `userdata` is unmounted. Use
+`scripts/flash-recovery-shell.sh --check PATH` to check a recovery image and its
+target partition before writing. The host tools use the Python transport if `nc`
+is unavailable.
+
+A local release directory can be checked before either partition is written.
+Place `recovery.img`, `rootfs.img`, `rootfs.tar` and `packages.txt` together and
+run `scripts/verify-native-release.py <directory>`. It checks the recovery's
+native mode, the kernel release against the archive's modules, each module and
+the depmod index in the ext4 image, the recovery's early modules against the rootfs,
+and the existing rootfs verifiers. Pass `--kernel-modules`
+with the built `lib/modules/<release>` directory to compare every module byte
+for byte with the archive.
+
+Set `KERNEL_OUT` and `RECOVERY_OUT` when building an initramfs from a separate
+kernel build. Use the same `RECOVERY_OUT` with `scripts/verify-initramfs.sh`.
+For a diagnostic recovery with a distinct kernel release, stage its modules
+with `scripts/sync-modules.sh --stage --module-tree PATH` while Arch is running.
 
 On a machine with less than 12 GB of RAM the kernel script uses `-j2`. GitHub
 Actions has two workflows: `static` (shellcheck, yamllint, the C tools, the

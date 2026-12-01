@@ -6,6 +6,7 @@
 #   ROOTFS_VARIANT=omarchy scripts/build-initramfs.sh
 #
 # Needs the kernel modules from scripts/build-kernel.sh and aarch64-linux-gnu-gcc.
+# Set KERNEL_OUT and RECOVERY_OUT to use a separate kernel build and output.
 set -eu
 
 root=$(CDPATH='' cd -- "$(dirname "$0")/.." && pwd)
@@ -22,8 +23,10 @@ file|native) ;;
 esac
 cross=${CROSS_COMPILE:-aarch64-linux-gnu-}
 bb=$root/src/busybox
-stage=$root/out/initramfs
-modroot=$root/out/kernel/modules/lib/modules
+kernel_out=${KERNEL_OUT:-$root/out/kernel}
+recovery_out=${RECOVERY_OUT:-$root/out}
+stage=$recovery_out/initramfs
+modroot=$kernel_out/modules/lib/modules
 bb_ver=1.36.1
 bb_sha=b8cc24c9574d809e7279c3be349795c5d5ceb6fdf19ca709f80cde50e47de314
 bb_url=https://busybox.net/downloads/busybox-$bb_ver.tar.bz2
@@ -132,12 +135,12 @@ chmod 755 "$stage/bin/busybox" "$stage/init" "$stage/usr/sbin/muic-usb" \
 	"$stage/usr/sbin/rebootmode" "$stage/usr/sbin/boot-android" \
 	"$stage/usr/sbin/dmlinear"
 
-archive=$root/out/initramfs.cpio.gz
+archive=$recovery_out/initramfs.cpio.gz
 (cd "$stage" && find . | cpio -o -H newc -R 0:0 --quiet) | gzip -9 > "$archive"
 
 "$root/scripts/pack-recovery.py" \
-	--kernel "$root/out/kernel/arch/arm64/boot/Image.gz-dtb" \
+	--kernel "$kernel_out/arch/arm64/boot/Image.gz-dtb" \
 	--ramdisk "$archive" \
-	-o "$root/out/recovery.img"
+	-o "$recovery_out/recovery.img"
 echo "initramfs      $(stat -c %s "$archive") bytes  $archive"
 echo "not flashed"

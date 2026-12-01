@@ -217,6 +217,7 @@ install_omarchy_base
 
 cp /tmp/pacman.omarchy.conf /etc/pacman.conf
 check_freedreno
+quickshell --private-check-compat || die "Quickshell Qt compatibility check failed"
 pacman -Q omarchy omamobile-omarchy omamobile-shell hyprland
 
 # ALARM already ships the alarm account, so installing Omarchy cannot seed it

@@ -5,12 +5,21 @@ import sys
 import tarfile
 
 REQUIRED_PACKAGES = ("omarchy", "omamobile-omarchy", "omamobile-shell", "hyprland",
-                     "mesa", "vulkan-freedreno", "libglvnd")
+                     "mesa", "vulkan-freedreno", "libglvnd", "python-gobject", "jq",
+                     "pipewire-libcamera", "gstreamer", "gst-plugin-pipewire",
+                     "gst-plugins-base-libs", "gst-plugins-bad-libs")
 FORBIDDEN_PACKAGES = ("vulkan-panfrost",)
+CAMERA_TOOL = "usr/local/sbin/gts4lv-camera"
+CAMERA_CONFIG = {
+    "etc/modules-load.d/gts4lv-camera.conf": "system_heap",
+    "etc/udev/rules.d/70-gts4lv-camera-heap.rules": 'SUBSYSTEM=="dma_heap", KERNEL=="system", TAG+="uaccess"',
+    "etc/systemd/user/wireplumber.service.d/50-gts4lv-camera.conf": "Environment=LIBCAMERA_SOFTISP_MODE=cpu",
+}
 REQUIRED_FILES = ("usr/lib/dri/msm_dri.so", "usr/lib/libvulkan_freedreno.so",
                   "usr/share/vulkan/icd.d/freedreno_icd.json", "usr/bin/Hyprland",
                   "usr/share/wayland-sessions/hyprland-uwsm.desktop",
                   "usr/lib/gts4lv/hypr/tablet.lua", "usr/lib/gts4lv/autorotate.py",
+                  "usr/lib/gts4lv/camera-preview.py", CAMERA_TOOL,
                   "usr/lib/gts4lv/finalize-mobile-user",
                   "usr/lib/gts4lv/set-initial-speaker-volume",
                   "usr/lib/gts4lv/mark-poweroff-request",
@@ -31,7 +40,7 @@ CONFIG_FILES = ("home/alarm/.config/hypr/hyprland.lua",
                 "etc/systemd/system/sddm.service.d/10-gts4lv-display.conf",
                 "etc/systemd/sleep.conf.d/90-gts4lv-disable-suspend.conf",
                 "etc/systemd/user/omamobile-setup-user.service.d/10-gts4lv.conf",
-                "var/lib/omamobile/omarchy-patches/state.json")
+                "var/lib/omamobile/omarchy-patches/state.json", *CAMERA_CONFIG)
 
 
 def fail(problems):
@@ -67,7 +76,13 @@ def main():
                 pacman_conf = archive.extractfile(member).read().decode()
     for path in REQUIRED_FILES:
         if path not in members:
-            problems.append(f"required Freedreno/Hyprland file missing: /{path}")
+            problems.append(f"required Omarchy Mobile file missing: /{path}")
+    camera_tool = members.get(CAMERA_TOOL)
+    if camera_tool is not None and not camera_tool.mode & 0o111:
+        problems.append(f"camera helper is not executable: /{CAMERA_TOOL}")
+    for path, setting in CAMERA_CONFIG.items():
+        if setting not in members.get(path, "").splitlines():
+            problems.append(f"camera configuration missing from /{path}")
     display_manager = members.get("etc/systemd/system/display-manager.service")
     if display_manager is None:
         problems.append("SDDM is not enabled through display-manager.service")

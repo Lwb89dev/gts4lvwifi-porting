@@ -37,19 +37,14 @@ chunk_count=${ROOTFS_CHUNK_COUNT:-0}
 
 die() { echo "rootfs-to-tablet-shell: $*" >&2; exit 1; }
 
-ncc() {
-	if [ -n "$bind" ]; then
-		nc -s "$bind" "$@"
-	else
-		nc "$@"
-	fi
-}
+# shellcheck source=scripts/lib/recovery-transport.sh
+source "$root/scripts/lib/recovery-transport.sh"
 
 # Run one command in the unauthenticated initramfs shell and keep only the
 # delimited command output. This transport must never be used after switch_root.
 t() {
 	printf 'echo __BEGIN__; %s\necho __END__\nexit\n' "$1" |
-		ncc -w "${2:-30}" "$host" 23 |
+		ncc --no-half-close -w "${2:-30}" "$host" 23 |
 		LC_ALL=C tr -d '\r\000' |
 		LC_ALL=C sed 's/\x1b\[[0-9;]*m//g' |
 		sed -n '/^__BEGIN__$/,/^__END__$/p' | sed '1d;$d' |

@@ -1,6 +1,6 @@
 # gts4lvwifi port progress
 
-Updated 2026-11-30, branch `feat/gts4lvwifi-mainline-bringup`.
+Updated 2026-12-01, branch `feat/gts4lvwifi-mainline-bringup`.
 This is the single narrative of the work performed on the SM-T720. Line-by-line measurements are in
 `device/gts4lvwifi/NOTES.md`; the rollback runbook is in `docs/RECOVERY-RUNBOOK.md`.
 
@@ -72,7 +72,7 @@ This is the single narrative of the work performed on the SM-T720. Line-by-line 
 | SSC sensors | Working after synchronized testing: light, magnetometer, compass, accelerometer and autorotation; no proximity sensor | `ssccli`, D-Bus and live rotation tests |
 | Suspend/resume | Unsupported: s2idle powered the tablet down but did not resume; all systemd sleep modes and the Omamobile menu action are disabled | Live test and `CanSuspend = no` |
 | microSD | Card insertion, desktop automount, read/write and mount after reboot verified | A 14.9 GiB SDHC card on `mmc1` negotiated SDR104. An 8 MiB write and direct readback had matching SHA-256 |
-| Cameras and video codec | Both cameras feed a 640×480 Wayland preview. The installed Venus modules pass GStreamer H.264 encode/decode and paced FFmpeg hardware decode | Each camera delivered 64 distinct BGRA frames through libcamera and PipeWire. Both Venus decoders returned all 60 frames with software-identical pixels. GStreamer encoded 60 decodable H.264 frames |
+| Cameras and video codec | Both cameras feed a 640×480 Wayland preview and can record H.264 after a fresh boot. One boot developed a no-frame stall that cleared on reboot. The installed Venus modules pass GStreamer H.264 encode/decode and paced FFmpeg hardware decode | Thirty-second capture runs received over 3,400 frames per camera. Both cameras produced decodable 30 fps MP4s. Both Venus decoders returned all 60 frames with software-identical pixels. GStreamer encoded 60 decodable H.264 frames |
 | Poweroff/reboot | Working: reboot returns normally; secure PS_HOLD performs a real shutdown, and a cable-triggered cold boot is intercepted in display-off/USB-off charging mode instead of restarting Omarchy | PMIC reason registers and live poweroff tests |
 | M8 Omarchy | The exact audio-inclusive image passed a clean reinstall, hands-off boot and reboot with systemd running, zero failed units and the mobile graphical/audio stack active | Offline verifiers and live tablet |
 | M9 packages/CI | Partial: build and verification scripts exist; final release workflow remains | Repository |
@@ -131,10 +131,12 @@ Bluetooth and speaker initialization were running. This session read recovery an
 
 ### Next blocks, in order
 
-1. Validate camera colour, exposure, rotation and sustained capture, then test recording in an app.
+1. Isolate the CAMSS resource that depends on the display being awake. Validate colour accuracy,
+   exposure and preview rotation with a reference scene. Complete an OBS recording after granting access.
 2. Verify Bluetooth headset playback and phone audio on the native installation. Investigate
    microphone support once the ADSP codec path can be tested safely.
-3. Extend Venus testing beyond 640×480 H.264 and investigate short output from unpaced FFmpeg.
+3. Extend Venus testing to other codec profiles and resolution sequences. Investigate short output
+   from unpaced FFmpeg.
 4. Remaining hardware work includes suspend/resume, USB host, display console and touch after display-off.
 5. Build and verify the final release artifacts from a clean checkout at the release commit.
 
@@ -499,8 +501,53 @@ passthrough intermittently returned short output, including 23 and 24 frames in 
 The five interleaved runs with `-readrate 1 -fps_mode passthrough` each returned 60 software-identical
 frames. The updated `scripts/venus-smoke.sh` passed all three consecutive runs, checking paced
 FFmpeg decode, GStreamer decode and GStreamer encode.
-The cause of the intermittent unpaced runs, higher resolutions, seeking and other codecs remain open.
+The cause of the intermittent unpaced runs remains open.
 Logs and the verified recovery are under `out/venus-release/`.
+
+The next live run extended `scripts/venus-smoke.sh` to 1280×720 and 1920×1080 at 30 fps.
+At 480p, 720p and 1080p, both GStreamer and paced FFmpeg decoded all 60 H.264 frames,
+with pixels matching the software reference. The GStreamer hardware encoder produced 60
+decodable frames at each size. Two repeat runs at 1080p also passed every check.
+Systemd remained `running` with the same boot ID.
+Logs are under `out/venus-resolutions/`.
+
+### Decoder seeking
+
+The installed decoder played the start of a synthetic 720p H.264 MP4, then returned no
+frames after the first flushing seek. The GStreamer trace showed OUTPUT and CAPTURE
+stopping, followed by CAPTURE starting before OUTPUT. Patch `0010` resumes the deferred
+capture queue when OUTPUT restarts, provided videobuf2 has already invoked the CAPTURE
+start callback. [linux-media proposal for the same queue order](https://lists.openwall.net/linux-kernel/2026/09/28/2957)
+
+An in-tree build with the running kernel's vermagic passed a temporary trial from `/run`.
+The trial restored the original decoder. The rebuilt `venus-dec.ko` was then installed in
+the running release's module tree and reloaded through `modprobe`. Its stored SHA-256 and
+the running module's build ID matched the build. The original module is saved under
+`out/venus-seek/rollback/`.
+
+On the installed module, `scripts/venus-smoke.sh seek-h264` and `seek-h265` passed on
+synthetic 1280×720, 30 fps MP4s using 8-bit video with B-frames and one-second GOPs.
+Both tests sought forward and backward to exact frames on the same pipeline, reached EOS,
+resumed after EOS, and snapped backward to the preceding keyframe. All 51 checked frames
+per codec matched the software reference. H.264 encode and decode smoke tests also passed
+again at 480p, 720p and 1080p. The boot ID stayed the same and systemd reported zero failed
+units. The synthetic files were generated in RAM. Logs are under `out/venus-seek/`.
+
+### Dynamic resolution changes
+
+A single H.264 or H.265 stream went from 640×480 to 1920×1080 and then back to 640×480.
+Both codecs decoded the first 96 frames correctly. Both failed when queuing the first batch
+of 640×480 CAPTURE buffers after the last change. The GStreamer V4L2 trace showed all eight
+MMAP allocations succeeding and all eight QBUF calls returning `EINVAL`.
+
+Patch `0011` validates new buffers against the negotiated CAPTURE format before STREAMON.
+The active queue still uses the firmware's current output buffer size. The in-tree decoder
+passed a RAM trial, was installed and reloaded through `modprobe`, and passed the same tests
+from disk. GStreamer delivered all 144 frames for each codec, with the expected sizes and
+pixels matching the software reference through both changes. It reached end-of-stream in
+both runs. The seek tests for both codecs and the H.264 1080p encode and decode checks passed
+again. The previous decoder and test logs are under `out/venus-resolution-change/`.
+[V4L2 stateful decoder specification](https://www.kernel.org/doc/html/latest/userspace-api/media/v4l/dev-decoder.html)
 
 ## microSD and host Bluetooth on the native installation (2026-11-30)
 
@@ -552,4 +599,289 @@ manual setup. Hyprland mapped both 15-second previews after the reboot and the o
 that both were visible. Systemd reported zero failed units. The USB link took over two minutes
 to return during this reboot. The test results are under `out/camera-check/`.
 
-Colour accuracy, exposure, rotation and long capture sessions still need testing.
+### Sustained capture and recording
+
+On a boot that had been running for about four hours and forty minutes, both PipeWire nodes
+negotiated 640×480 but delivered zero frames. Restarting WirePlumber with the default software
+ISP mode or with `LIBCAMERA_SOFTISP_MODE=cpu` did not recover streaming. The temporary CPU setting
+was removed. Direct V4L2 capture on the negotiated rear route also timed out. The VFE counted two
+interrupts during the raw attempt and the driver returned no frame.
+
+An orderly reboot restored capture. USB SSH returned after 38 seconds and systemd subsequently
+reported `running` with zero failed units. A 30-second GStreamer capture received 3,484 640×480 RGBA
+buffers from the rear and 3,583 from the front. All timestamps increased. The rear had one consecutive
+repeat and a maximum arrival gap of 40 ms. The front had no repeated buffers and a maximum gap of
+16 ms. Five subsequent short captures reopening and switching cameras all passed.
+
+An eight-second MP4 test reached end-of-stream on the rear camera and timed out on the front. A
+follow-up used `videorate` for 30 fps and stopped each ten-second GStreamer session with an explicit
+end-of-stream. The front file decoded all 296 H.264 frames and the rear file decoded all 297. The
+test used software encoding and left only diagnostic logs under `out/camera-check/`.
+
+OBS Studio 32.2.2 opened the Omarchy camera permission sheet when an isolated test profile loaded
+its PipeWire camera source. OBS started its encoder before the sheet was answered. Both resulting
+files contained a single repeated image. The tablet's portal reported that the requests closed
+unanswered. The temporary profiles and clips were removed.
+
+### Colour conversion
+
+The built-in colour-bar pattern gave eight distinct stripes in the 10-bit Bayer data from both
+sensors. With libcamera's default EGL ISP on Freedreno FD615, both PipeWire streams rendered
+those stripes mostly as the same grey, with only the black stripe remaining distinct. A repeat
+with the CPU ISP restored yellow, cyan, green, magenta, red and blue in both 640×480 outputs. The
+CPU output used a tighter crop. Each sensor delivered 100 complete BGRA buffers per comparison,
+and both V4L2 test-pattern controls were restored to `Disabled`.
+
+The device rootfs now sets `LIBCAMERA_SOFTISP_MODE=cpu` in a systemd user drop-in for WirePlumber.
+It applies to the desktop PipeWire camera nodes. The same drop-in was installed and read back on
+the tablet. [libcamera configuration](https://lists.libcamera.org/pipermail/libcamera-devel/2025-December/055994.html)
+
+With the installed drop-in, the colour-bar result repeated and 30-second captures received
+3,564 rear and 3,587 front buffers. All timestamps increased and the longest arrival gap was
+16 ms. In an MP4 run with the default GStreamer PipeWire buffer pool, the front pipeline
+received two buffers and stopped progressing while the VFE interrupt count continued rising.
+With `pipewiresrc use-bufferpool=false`, both ten-second test recordings completed. Each file
+decoded all 297 H.264 frames at 640×480 and 30 fps. This result covers one recording per camera
+with that setting. Logs are under `out/camera-check/`.
+
+On the next orderly reboot, SSH and the Wayland session were ready after 107 seconds. WirePlumber
+loaded the CPU setting from the installed drop-in. The normal `gts4lv-camera preview` command
+rendered both cameras in separate five-second tests. Systemd reported zero failed units and
+PipeWire still exposed the speaker sink.
+
+### Preview orientation
+
+The owner reported the camera preview appeared sideways when switching between portrait and landscape.
+On the active portrait session, Hyprland reported transform `1` on `DSI-1` and the old preview sent
+Wayland buffer transform `0` for both lenses. The preview now reads the internal display transform
+from Hyprland and updates the Wayland buffer transform while the same stream plays. The two lenses
+face opposite directions, so their quarter turns use opposite signs. [Camera orientation reference](https://developer.android.com/media/camera/camera2/camera-preview)
+
+The installed helper sent buffer transforms `3` for the rear camera and `1` for the front camera in
+the live portrait session. Both rendered at a portrait aspect ratio and exited cleanly on Ctrl+C.
+A second test replayed all four monitor transforms through a test socket while both cameras rendered
+in turn on the tablet. Each preview stayed open through the full sequence. Physical scene orientation
+and rotation in third-party apps still need a visual check. The previous helper and the test logs
+are under `out/camera-orientation/`.
+
+### Display power and camera capture
+
+Both cameras again delivered no frames, this time after about 69 minutes of uptime. Hyprland
+and DRM reported that DSI-1 was in DPMS off. A compositor DPMS enable immediately restored
+both 32-frame captures in the same boot. [Hyprland DPMS dispatcher](https://wiki.hypr.land/configuring/core/dispatchers/)
+
+In controlled three-second samples, switching DSI-1 off stopped new frames and VFE interrupts
+after a short tail even when capture had already started. The rear camera resumed when the
+display woke and could also start receiving frames when it had been opened with the display off.
+The front camera failed to resume in one sequence. The CAMSS PHY supply stayed enabled while
+the display was off. The display's multimedia interconnect requests dropped to zero, and no
+camera interconnect request was recorded. This identifies a dependency to test. The measurements
+are under `out/camera-endurance/`.
+
+With DSI-1 awake, separate 75-second captures each passed at 640×480. The rear delivered 8,968
+buffers and the front 8,992. Each stream had strictly increasing timestamps and no consecutive
+repeats. After the DPMS cycles, the GPU smoke test reported Freedreno FD615 and Turnip Adreno 615.
+DSI-1 was on and the FTS1BA90A still had `/dev/input/event3`. A physical touch after wake was
+outside this USB test. Logs are also under `out/display-after-wake/`.
+
+On 2026-12-01, both cameras again delivered zero frames and zero VFE interrupts when
+opened with DSI-1 off. A temporary module in RAM added a CAMSS HF0-to-DDR interconnect
+request of 795,279 kB/s average and 800,000 kB/s peak. The interconnect summary confirmed
+the request. Both cameras still opened at zero frames with DSI-1 off. In the same streams,
+turning DSI-1 on produced 368 rear and 369 front frames in three seconds. Switching it off
+again returned a tail of 64 frames per camera. The HF0-to-DDR request at this bandwidth
+was insufficient for screen-off capture. The module was unloaded, its request disappeared,
+and the boot ID and systemd state were checked before the USB link disconnected.
+
+The live clock summary had `gcc_camera_axi_clk` disabled during camera capture. The DTB
+already declares it for CAMSS, and the SDM670 VFE clock lists omit it. A temporary module
+to enable only that clock and an experimental `qcom-camss.ko` that takes the clock when
+enabling a VFE were cross-built with the running kernel's vermagic. The diagnostic module
+can test the clock independently before replacing the driver in RAM. Both still need
+live validation. Logs and diagnostic sources are under `out/camera-icc/` and `out/camera-axi/`.
+
+After reconnecting on 2026-12-01, the temporary AXI-only module raised the clock's enable
+and prepare counts from 0 to 1. Both cameras still opened at zero frames and zero VFE IRQs
+with DSI-1 off. Both produced 369 frames in the three-second window with DSI-1 on and a
+tail of 64 frames when it switched off. Unloading the module returned both clock counts to
+zero. The baseline then reproduced the screen-off stall, and the same boot remained
+`running`. The test did not require replacing the camera driver. See `out/camera-axi/live/`.
+
+## Bluetooth audio profile on the native installation
+
+The paired PC requested the tablet's A2DP Sink profile. BlueZ reported a successful connection,
+the PC created a stereo 48 kHz PipeWire sink, and the tablet created an AAC A2DP media node.
+The PC adapter was subsequently soft-blocked. Continuous audio transfer and headset playback
+remain open. The profile log is under `out/bluetooth-check/`. [BlueZ Device API](https://bluez.readthedocs.io/en/latest/device-api/)
+
+## Native Wi-Fi reconnection
+
+NetworkManager recovered the saved Wi-Fi connection twice after radio off/on, each time in
+nine seconds. Both runs associated at 5520 MHz and obtained a global IPv4 address. HTTPS
+bound to `wlan0` returned 200 before and after the cycles. USB SSH stayed on `usb0`, the
+boot ID stayed the same and systemd remained `running`. Logs are under `out/wifi-native/`.
+
+## Native release checks
+
+The patched kernel, DTB, native initramfs and recovery were built and checked offline. The
+recovery verifier accepted the 16,887,808-byte image. Its SHA-256 is
+`673701fd3614566a8f6536ff0505a5a067cb7472111922f374a8bc817d04d22f`. The candidate
+directory `out/native-candidate.tB4nk2/` contains the recovery, 1,538 kernel modules and their
+verified checksum manifest. It uses the previously verified initramfs tools with newly built
+matching modules. The tablet is still on its existing recovery.
+
+The archived Omarchy rootfs passes the test-image password check and fails the release password
+check. The Omarchy verifier now also requires the camera preview helper, dependencies, DMA heap
+configuration and CPU colour conversion. It rejects the dated archive and passes a focused
+fixture with the current overlay. Verification logs for that archive are under `out/release-check/`.
+
+On 2026-12-01, a new native rootfs was built with QEMU user emulation in an isolated user and
+mount namespace. It used the locked Arch Linux ARM base, the current overlay and the existing
+native candidate's 1,538 modules. Omarchy 4.0.6-1 passed verification with 29 mobile patches.
+Arch Linux ARM supplied Qt 6.12.1, and the stable Quickshell binary reported an ABI mismatch.
+The build now pins the Omarchy-signed Quickshell build `0.3.2.r7.g2b4501a-15` from the same
+source revision and checks its Qt compatibility before exporting the rootfs. That build passed
+the check in the candidate. A 12 GiB image had only 25,962 free ext4 blocks before the reserved
+blocks. The Omarchy builder now defaults to 16 GiB and still accepts `ROOTFS_MB`.
+
+The 16 GiB candidate is under `out/rootfs-native-offline/candidate/`. The two archive verifiers
+and `e2fsck -fn` passed. All 1,538 archived modules matched the candidate build by SHA-256.
+The companion recovery is set to native mode. `scripts/verify-native-release.py` checked the
+kernel release and matched all 1,538 modules and the depmod index in the ext4 image against the
+archive. Its 16 early initramfs modules also matched. The verifier rejected a file-backed
+recovery and a test image with a different Venus decoder.
+In QEMU user emulation, Quickshell loaded an offscreen QML configuration with the Hyprland
+and PipeWire modules, Hyprland reported matching library versions, and GStreamer exposed the
+PipeWire source and Wayland sink properties used by the camera preview. See
+`out/rootfs-native-offline/candidate/userspace-smoke.log`.
+The native installer now checks the model, recovery mode, module release and partition
+capacity with `--image PATH --check` and confirms that userdata is unmounted. A simulated
+recovery completed transfer and SHA-256 readback. The flashing tool now has a read-only
+`--check` and restricts writes to the exact SM-T720 or SM-T720N model and recovery partition.
+The native initramfs also checks the installed module index before switching root. In the
+offline boot-path test, an absent or empty index kept the USB shell available, a matching
+index led to `switch_root`, and the existing boot-attempt marker still took precedence.
+The Python transport was tested on loopback with the actual AArch64 BusyBox telnetd from
+the recovery and with binary transfers. BusyBox closes the command session if the client
+half-closes immediately, so the client waits for the shell to send its response and exit.
+The candidate still needs its install and boot checks on the tablet.
+
+A second candidate, `out/rootfs-native2.E8Ij7Y/candidate/`, uses kernel release
+`7.2.13-gts4lvwifi-native2-g36f309c07087-dirty`. An initially clean checkout of the pinned
+kernel exposed a malformed deletion in patch 0008. Fixing that line made the resulting
+board DTS match the previous build. The new DTB keeps `mmc@8804000` enabled with the
+microSD supplies and card-detect GPIO. The clean kernel build includes the MSM fbdev fix.
+The native recovery was built separately with freshly compiled initramfs tools. In another
+isolated Arch ARM environment, all four Qualcomm packages rebuilt from their checksummed
+sources. The 16 GiB image installs those packages and the new kernel's modules on the
+verified Omarchy userspace. QEMU userspace checks passed for Quickshell, Hyprland and
+GStreamer. The archive, ext4 image and recovery passed the strict module checks (1,538
+rootfs modules and 16 initramfs modules) and `e2fsck -fn`. `SHA256SUMS` records the release
+pair and its inputs. The full filesystem image remains verified offline. The matching
+kernel and recovery were then tested with the existing ext4 root.
+
+### Native2 on the installed filesystem (2026-12-01)
+
+USB SSH identified the SM-T720 running the `venus1` kernel with the battery charging at
+24%. The original 72,744,960-byte recovery partition was backed up and its full SHA-256
+matched the tablet's read. A compact, verified copy of its packed image also remains in
+`out/native2-live.bPYLDD/`. The `native2` module tree was staged beside `venus1`; all 1,538
+installed `.ko` files matched their build hashes. The `native2` recovery image was written
+to `/dev/mmcblk0p49` and read back with SHA-256
+`96fddce0b5d6b6c8b065da08915d10d6d98562bdbd9a4e86fbc6536b6c219b2e`.
+
+After the reboot, `native2` mounted the existing `/dev/mmcblk0p57` ext4 filesystem and
+cleared the boot-attempt marker. Systemd reached `running` with zero failed units and
+SDDM had an active Wayland session on `seat0`. Freedreno FD615 and Turnip Adreno 615
+passed the graphics checks. The touchscreen was exposed as `event3`. On the MSM framebuffer,
+writing text on VT8 changed the framebuffer bytes and kept the count of `sys_imageblit`
+system-memory warnings at zero. The test switched back to VT1. A visual check of the
+terminal output remains open. See `out/native2-live.bPYLDD/`.
+
+Venus on `native2` passed H.264 encode and decode at 640×480 and 1920×1080 at 30 fps.
+GStreamer and paced FFmpeg produced 60 software-identical decoded frames at each size.
+The 720p H.264 and H.265 seek tests matched all 51 checked frames per codec. In five
+alternating comparisons, all five paced runs and four unpaced runs matched all 60 frames.
+The first unpaced run returned 21 frames with a first pixel mismatch at frame 17 and
+reported exit zero. The same boot remained `running` afterwards.
+
+### Suspend and Venus diagnostic boot (2026-12-01)
+
+All 1,538 `pmdebug2` modules were staged and checked by hash. The tablet booted that recovery
+from the existing ext4 root and reached `running`. In `pm_test=freezer`, the kernel froze and
+thawed processes in the same boot. About 51 ms after its recorded suspend exit, the ADSP logged
+a fatal error and started remoteproc recovery. `iio-sensor-proxy` then logged a SIGSEGV and
+systemd entered `degraded`. The `devices` phase also returned in the same boot, with zero
+kernel suspend failures and the sensor service still failed. The `platform` phase was held
+back. Both completed tests restored `pm_test=none`.
+
+The sensor proxy core backtrace ended in `strlen` through GLib logging. It points into the
+libssc 0.4.4 sensor-disable callback. The installed binary and matching release source both
+log `error->message` after `g_task_return_error` takes ownership and the code unrefs the task.
+The same order occurs in the enable callback. An isolated patch moves those logs before the
+transfer. Starting the sensor proxy again restarted its FastRPC dependencies. Both
+`HasAccelerometer` and `HasAmbientLight` returned true on recheck. The script now waits briefly
+after thaw and prints failed units even when systemd has entered `degraded`.
+[GLib error ownership](https://docs.gtk.org/gio/method.Task.return_error.html)
+The patched libssc built for AArch64, kept the same 68 exported SSC functions and passed
+the direct QEMU test with the SSC service absent. The full Meson suite uses a Python GI
+mock server that was unavailable in the build environment. The patch and build logs are
+under `out/native2-live.bPYLDD/libssc-source/`. The tablet still uses its packaged library.
+
+The second trace-enabled Venus comparison captured the short unpaced run. FFmpeg demuxed 60
+packets, but only 22 reached successful V4L2 OUTPUT queue operations. CAPTURE returned 22
+frames followed by a zero-byte `LAST` buffer. The paired paced run queued all 60 packets and
+returned 60 frames before `LAST`. Both traces used zero buffer timestamps. The failed run and
+its matched paced reference are in `out/native2-live.bPYLDD/venus-pm-repeat-trace-h264.log`.
+
+After the diagnostics, the exact `native2` recovery was restored and read back with its
+original SHA-256. The tablet returned to the existing native root with an active Wayland
+session, working GPU, both sensor properties true and systemd `running` with zero failed
+units. A USB role query over the cable reported DWC3 `device` mode, SM5705 input online
+and the gadget bound to `a600000.usb`. USB host enumeration still needs a peripheral.
+
+## Offline hardware diagnostics (2026-12-01)
+
+- **Suspend.** Built `7.2.13-gts4lvwifi-pmdebug1-g36f309c07087-dirty` with `CONFIG_PM_DEBUG=y`
+  and matching modules. The native initramfs and recovery passed their offline checks. The
+  image and modules are under `out/pm-debug.ojxLDq/`. `scripts/suspend-smoke.sh` runs one
+  kernel test phase after verifying a diagnostic kernel, restores `pm_test=none` afterwards,
+  and captures the power trace when available. Start with `freezer`, then test `devices` and
+  `platform` separately. The kernel stops these checks before the s2idle loop. The script's
+  host-side test confirmed it rejects a regular kernel. The tablet has yet to run any of the
+  three checks. [Linux suspend debugging](https://docs.kernel.org/6.16/power/basic-pm-debugging.html)
+  The second build under `out/pm-trace.EnZXw3/` adds ftrace and event tracing. Its recovery
+  passed offline verification, and the kernel and modules expose the power, V4L2 and vb2
+  tracepoints used by the suspend and Venus tools. The updated image is in
+  `out/pm-trace.EnZXw3/guarded-recovery/`. It includes the native boot check and its 16
+  early modules match the staged diagnostics build. `scripts/sync-modules.sh --stage
+  --module-tree PATH` staged all 1,538 modules and regenerated the identical depmod index
+  on a simulated tablet. A truncated transfer left no installed release. The simulated
+  tablet also rejected an unknown model and retained modules from an existing release.
+- **Venus.** `scripts/venus-smoke.sh pace-h264` alternates five unpaced and paced runs of the
+  same 60-frame H.264 stream and reports whether a short run still matches the software prefix.
+  The `trace-h264` mode also records V4L2 queue and videobuf2 completion events in a private
+  trace instance. The software decoder passed all six runs in three pairs on the PC. The
+  candidate's FFmpeg 9.1 also matched the software reference in all four QEMU runs.
+  See `out/rootfs-native2.E8Ij7Y/candidate/venus-software-smoke.log`. The tablet's
+  unpaced hardware output remains open.
+- **USB host.** `scripts/usb-role-smoke.sh` reads the DWC3 role, charger input, gadget binding
+  and USB topology. With `--expect VID:PID`, it requires host mode and enumeration under the
+  tablet's DWC3 controller. Simulated sysfs checks passed in host mode and rejected the same
+  device in gadget mode and a device on another controller. The live test still needs a USB
+  peripheral. [Linux USB role ABI](https://www.kernel.org/doc/html/v7.2/admin-guide/abi-testing-files.html)
+- **Bluetooth audio.** `scripts/bluetooth-audio-smoke.py` checks the A2DP graph for a headset
+  or incoming phone audio. It can require a running linked node or a direct link from a phone
+  stream to the tablet speakers. Offline graph checks accepted active A2DP links and rejected
+  an idle transport and an output routed to another sink. The tool reports the profile and
+  codec without recording Bluetooth addresses. Live playback remains open.
+- **Internal audio.** The Android reference uses `INT3_MI2S_TX` and a 9.6 MHz `MCLK0`
+  (`0x305`), which matches the current device tree. The clock probe under
+  `out/audio-clock-probe.jR735w/` was built for the native candidate kernel. Its default mode
+  reads the exposed clock state. Its optional `try_vote=1` mode requests the Q6AFE digital
+  codec core clock and drops the vote on unload. Both modes await testing on the tablet.
+  The AXI camera and codec clock probes were also built with `native2` vermagic in
+  `out/rootfs-native2.E8Ij7Y/diagnostics/`.
+- **Display console.** Added the upstream MSM fbdev fix that marks the backing buffer as
+  system memory. The MSM fbdev object compiled with the fix. Its effect on the virtual
+  terminal still needs a visual check. [Upstream patch](https://lists.openwall.net/linux-kernel/2026/07/30/1538)

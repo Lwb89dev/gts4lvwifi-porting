@@ -150,6 +150,11 @@ VCO 1.88 GHz, pixel clock 156.9 MHz per half = 313.76 MHz / 2, byte clock 117.7 
   virtual address space`. A compositor draws through DRM and is not affected; for bring-up the
   console is ssh and the USB serial gadget, and a reboot returns the simple console. Needs a
   fix in the fbdev emulation (or no fbcon on msm) before anyone depends on a text console.
+  On 2026-12-01, the upstream MSM fbdev fix that sets `FBINFO_VIRTFB` was added to the kernel
+  patch series. After booting `native2`, writing to VT8 changed the MSM framebuffer bytes
+  with zero `sys_imageblit` warnings. The test restored the original VT. The text still
+  needs a visual check on the panel.
+  [Upstream patch](https://lists.openwall.net/linux-kernel/2026/07/30/1538)
 - Brightness (the backlight device `ae94000.dsi.0` reads 160 of 255; it was not written), turning
   the screen off and on from a compositor, refresh rate (vsync and flips at about 30 Hz: not
   checked against 60), tearing, the colour of the white bar (it looks bluish in the photo,
