@@ -6,7 +6,7 @@ were read for ordering and parameters only (their licence is unstated, see
 `LICENSES.md`, so none of their code is copied). Nothing below has been run
 unless it says so.
 
-## 0. Where this stands (2026-11-30)
+## 0. Where this stands (2026-12-01)
 
 Sections 1 to 6 preserve the original bring-up plan. The table and the completion report reflect
 later measurements. See [the hardware matrix](HARDWARE-MATRIX.md) and [the live test log](../PROGRESS.md).
@@ -47,7 +47,7 @@ battery and charging, and cable-aware poweroff. These measurements cover the Wi-
 | Native installation and recovery | The expanded native root boots, and the installed recovery matches the local image. One reboot during the Venus trial took about two minutes to reappear over USB | Rebuild from the release commit, verify a fresh native install and image readback, then exercise orderly reboot, cold boot, poweroff with and without USB, and return to the native recovery shell. Record timings and the usable recovery path |
 | Build and release artifacts | The `native2` candidate includes a kernel built from a clean checkout of the pinned tree, rebuilt Qualcomm packages, and matched Omarchy rootfs and recovery artifacts. The verifiers and SHA-256 checks passed on the PC. See [the build record](../PROGRESS.md#native-release-checks) | Validate the install on the SM-T720, then publish the versioned artifacts with SHA-256 and installation instructions when authorized. Follow the firmware and licensing rules in [LICENSES.md](LICENSES.md) |
 | Core session on the release image | Native boot and the Wayland session are verified on the installed image. Wi-Fi reconnect and audio also have earlier live evidence | Recheck Wi-Fi autoconnect, USB SSH, display wake and touch, rotation, protected speakers and hardware rendering on the exact release image. Document any remaining limitations alongside the download |
-| Venus in a regular build | The installed EOS and seek patches passed H.264 encode/decode and 720p H.264 and H.265 GStreamer seeks. The FFmpeg hardware decode test uses `-readrate 1 -fps_mode passthrough` | Repeat the codec and seek smoke tests on the first release image and document the tested formats and FFmpeg timing options |
+| Venus in a regular build | The installed EOS and seek patches passed H.264 encode/decode and 720p H.264 and H.265 GStreamer seeks. The patched FFmpeg package preserves the Arch Linux ARM ABI and feature lists. It passed 40 unpaced trials on the tablet using a temporary bundle | Repeat the codec and seek smoke tests with the full package on the first release image and document the tested formats and FFmpeg timing options |
 
 #### Hardware work still open
 
@@ -56,7 +56,7 @@ battery and charging, and cable-aware poweroff. These measurements cover the Wi-
 | Suspend and resume | Find why s2idle fails to wake and verify repeated timed and power-key wake cycles. The current image keeps sleep disabled |
 | Microphones and headsets | Identify and test the tablet's actual microphone routing without triggering the internal-codec ADSP hang. Test playback to Bluetooth and USB headsets separately |
 | Bluetooth profiles | Automatic reconnection and tablet-to-headset playback remain open. Manual PC reconnection after reboot and the microSD smoke test passed |
-| Cameras and video | Isolate the CAMSS resource that depends on the display being awake. Visually verify colour accuracy, exposure and preview rotation, and complete recording in OBS after the portal grant. Investigate intermittent short FFmpeg output at maximum input speed. Venus passed 480p → 1080p → 480p on H.264 and 8-bit H.265; more codec profiles remain open |
+| Cameras and video | Isolate the CAMSS resource that depends on the display being awake. The preview now reopens both cameras on display wake. Visually verify colour accuracy, exposure and preview rotation, and complete recording in OBS after the portal grant. Venus passed 480p → 1080p → 480p on H.264 and 8-bit H.265. More codec profiles remain open |
 | Display, touch and USB | Verify touch after display-off and at the edges, text output on the MSM framebuffer, and USB host mode |
 
 For a first release with documented limitations, prioritize the native install/recovery round trip

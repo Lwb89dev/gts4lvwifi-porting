@@ -13,14 +13,14 @@ gi.require_version("Gst", "1.0")
 from gi.repository import GLib, Gst  # noqa: E402
 
 
-def panel_transform(path):
+def panel_state(path):
     with socket.socket(socket.AF_UNIX) as ipc:
         ipc.settimeout(0.25)
         ipc.connect(str(path))
-        ipc.sendall(b"j/monitors")
+        ipc.sendall(b"j/monitors all")
         with ipc.makefile("r", encoding="utf-8") as response:
             monitors = json.load(response)
-    return next((item["transform"] for item in monitors if item["name"] == "DSI-1"), None)
+    return next((item for item in monitors if item["name"] == "DSI-1"), None)
 
 
 def preview(camera, target):
@@ -40,27 +40,32 @@ def preview(camera, target):
     runtime = os.environ.get("XDG_RUNTIME_DIR")
     signature = os.environ.get("HYPRLAND_INSTANCE_SIGNATURE")
     rotation = 0
+    playing = None
 
-    def update_rotation(path):
+    def set_playing(active):
+        nonlocal playing
+        if active != playing:
+            pipeline.set_state(Gst.State.PLAYING if active else Gst.State.NULL)
+            playing = active
+
+    def update_panel(path):
         nonlocal rotation
         try:
-            transform = panel_transform(path)
+            panel = panel_state(path)
         except (OSError, ValueError):
             return GLib.SOURCE_CONTINUE
-        if transform is None:
+        if panel is None:
             return GLib.SOURCE_CONTINUE
 
         # The sensors are upright in native landscape. They face opposite ways.
+        transform = panel["transform"]
         method = (transform if camera == "front" else -transform) % 4
         if method != rotation:
             display.set_property("rotate-method", method)
             rotation = method
+        # Release the camera while the panel is off so it reopens after wake.
+        set_playing(panel.get("dpmsStatus", True))
         return GLib.SOURCE_CONTINUE
-
-    if runtime and signature:
-        path = Path(runtime) / "hypr" / signature / ".socket.sock"
-        update_rotation(path)
-        GLib.timeout_add(500, update_rotation, path)
 
     loop = GLib.MainLoop()
     status = 0
@@ -83,7 +88,12 @@ def preview(camera, target):
     GLib.unix_signal_add(GLib.PRIORITY_DEFAULT, signal.SIGINT, stop)
     GLib.unix_signal_add(GLib.PRIORITY_DEFAULT, signal.SIGTERM, stop)
     try:
-        pipeline.set_state(Gst.State.PLAYING)
+        if runtime and signature:
+            path = Path(runtime) / "hypr" / signature / ".socket.sock"
+            update_panel(path)
+            GLib.timeout_add(500, update_panel, path)
+        if playing is None:
+            set_playing(True)
         loop.run()
     finally:
         pipeline.set_state(Gst.State.NULL)

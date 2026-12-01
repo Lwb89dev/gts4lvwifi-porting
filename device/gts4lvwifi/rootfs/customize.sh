@@ -63,11 +63,25 @@ pacman -S --noconfirm --needed linux-firmware-qcom
 # shellcheck disable=SC2046
 pacman -S --noconfirm --needed $(grep -v '^#' /overlay-packages.txt)
 
-# Packages built here (scripts/build-packages.sh): the Qualcomm services Arch
-# Linux ARM does not carry. Skipped when the directory is not mounted.
+# Install local Qualcomm services and optional fixes for distro packages.
+# Keep newer distro versions when building from an older local repo.
 if ls /pkgs/*.pkg.tar.zst >/dev/null 2>&1; then
 	say "local packages"
-	pacman -U --noconfirm --needed /pkgs/*.pkg.tar.zst
+	local_packages=()
+	for package in /pkgs/*.pkg.tar.zst; do
+		case ${package##*/} in
+		libssc-*|ffmpeg-*)
+			candidate=$(pacman -Qp "$package")
+			if installed=$(pacman -Q "${candidate%% *}") &&
+				[ "$(vercmp "${candidate#* }" "${installed#* }")" -lt 0 ]; then
+				continue
+			fi ;;
+		esac
+		local_packages+=("$package")
+	done
+	if [ "${#local_packages[@]}" -gt 0 ]; then
+		pacman -U --noconfirm --needed "${local_packages[@]}"
+	fi
 fi
 
 say "our modules for $release"

@@ -291,3 +291,12 @@ WirePlumber software volume is initialized to 25 percent only on the first succe
 session. A state marker then preserves the owner's later choice across reboots. Microphones and the
 internal codec remain blocked by the repeatable ADSP AHB hang; Bluetooth reconnection after reboot and
 the tablet-to-headphones direction remain open.
+
+## Internal clock state on native2 (2026-12-01)
+
+The live Qualcomm clock framework reported `LPASS_CLK_ID_INT_MCLK_0` enabled at
+9.6 MHz while the protected speaker service was active. `LPASS_HW_DCODEC`,
+`LPASS_CLK_ID_INTERNAL_DIGITAL_CODEC_CORE` and `LPASS_CLK_ID_INT3_MI2S_IBIT`
+showed zero enable and prepare counts. The three multimedia ALSA PCM nodes were
+present. These were read-only observations before any internal-codec stream.
+Logs are under `out/native2-peripherals.*`.

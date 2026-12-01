@@ -707,6 +707,23 @@ tail of 64 frames when it switched off. Unloading the module returned both clock
 zero. The baseline then reproduced the screen-off stall, and the same boot remained
 `running`. The test did not require replacing the camera driver. See `out/camera-axi/live/`.
 
+A later native2 pass measured both cameras through display off/on. VFE IRQs stopped while
+DSI-1 was off, and the front stream stayed stalled after one wake. `titan_top_gdsc` and
+`ife_0_gdsc` remained on. The `cx` and `mx` genpd performance states stayed at 256, and
+the observed CAM_CC clocks kept their counts and rates. The SDM670 interconnect tables
+show a separate uncompressed camera path and a shared `MM1` group with the DPU. The
+diagnostic module under `out/camera-uncomp.287iZc/` was built for `native2` to vote only
+on `MASTER_CAMNOC_HF0_UNCOMP` to `SLAVE_CAMNOC_UNCOMP`. Its live trial remains open.
+
+The preview now releases the pipeline on DSI-1 DPMS off and reopens it on wake. The
+rear and front previews returned to 246 and 244 VFE IRQs per second respectively after
+wake, from zero with the display off. The test restored the initial display state.
+See `out/camera-uncomp.287iZc/preview-live.log`.
+The installed helper passed the same test through `gts4lv-camera preview` for both
+lenses. Starting the front preview while DSI-1 was already off produced no VFE IRQs
+until wake. It then produced 244 per second. The previous installed helper is backed
+up under `out/camera-uncomp.287iZc/`.
+
 ## Bluetooth audio profile on the native installation
 
 The paired PC requested the tablet's A2DP Sink profile. BlueZ reported a successful connection,
@@ -815,6 +832,15 @@ systemd entered `degraded`. The `devices` phase also returned in the same boot, 
 kernel suspend failures and the sensor service still failed. The `platform` phase was held
 back. Both completed tests restored `pm_test=none`.
 
+The saved `devices` trace contains 2,056 paired callbacks with zero errors. Wi-Fi
+was the longest at 1.83 seconds to suspend and 0.33 seconds to resume. The display
+controller took 152 ms to suspend and 48 ms to resume. The awake `native2` system
+has RTC and power-key wakeup enabled. A five-second RTC alarm raised exactly one
+`pm8xxx_rtc_alarm` interrupt, in the same boot, and the alarm was cleared.
+`scripts/suspend-smoke.sh rtc-active` repeats that check without entering suspend.
+The RTC alarm still needs verification as a wake source during s2idle.
+Logs are under `out/ffmpeg-venus-fix.Aw6NTc/power-*.log`.
+
 The sensor proxy core backtrace ended in `strlen` through GLib logging. It points into the
 libssc 0.4.4 sensor-disable callback. The installed binary and matching release source both
 log `error->message` after `g_task_return_error` takes ownership and the code unrefs the task.
@@ -840,6 +866,87 @@ session, working GPU, both sensor properties true and systemd `running` with zer
 units. A USB role query over the cable reported DWC3 `device` mode, SM5705 input online
 and the gadget bound to `a600000.usb`. USB host enumeration still needs a peripheral.
 
+### FFmpeg capture startup (2026-12-01)
+
+On `native2` with FFmpeg 9.0.2, 24 unpaced decoder trials under `strace` matched all 60
+software frames. A subsequent untraced run returned 26 frames. A smaller in-process
+ioctl trace captured a matching short run with 21 decoded frames. While the 16 OUTPUT
+buffers were occupied, FFmpeg issued repeated CAPTURE `VIDIOC_G_FMT` calls. There were
+55 `EINVAL` returns before capture started. FFmpeg then issued `V4L2_DEC_CMD_STOP` after
+only 21 successful OUTPUT `QBUF` calls, although the demuxer read all 60 packets.
+A separate trace showed `STOP` after 16 OUTPUT buffers with no CAPTURE `STREAMON`,
+leaving zero decoded frames.
+
+The FFmpeg 9.0.2 receive path retains a pending packet when OUTPUT is full, then drops
+that packet on the cleanup path if its CAPTURE startup attempt also fails. The Linux
+decoder API describes the source-change event that makes the parsed format available.
+[FFmpeg receive path](https://github.com/FFmpeg/FFmpeg/blob/n9.0.2/libavcodec/v4l2_m2m_dec.c)
+[Stateful V4L2 decoder API](https://docs.kernel.org/userspace-api/media/v4l/dev-decoder.html)
+
+A temporary diagnostic shim waited for `POLLPRI` when OUTPUT filled while the CAPTURE
+format was pending, then retried `G_FMT`. It passed 40 initial unpaced runs. In 25 more
+alternating pairs with the same shim, one control returned 21 frames and every run with
+waiting enabled matched the 60-frame reference. Two of those runs actually waited and
+both obtained the format on retry. The shim lived in RAM and was removed. The device
+remained on `native2` with systemd `running`. Logs and prototype are under
+`out/venus-ioctl.edmKVv/`.
+
+The [FFmpeg source patch](device/gts4lvwifi/rootfs/patches/ffmpeg/0001-wait-for-v4l2-capture-setup.patch)
+retains input during CAPTURE format negotiation and waits for source change when OUTPUT
+is full or at EOF. It also keeps waiting after an event-only wakeup during drain. That
+second change fixed an assertion observed on a valid single-frame stream in the first
+patched build. The patch applied to the verified FFmpeg 9.0.2 and 9.1 releases. Each
+patched build matched the software reference in 40 live trials, covering raw H.264,
+one-frame H.264, H.264 in MP4 and raw HEVC. The respective unpatched builds failed 9 and
+16 of 40 trials. These tests used reduced builds in RAM. The live tablet uses the
+Arch Linux ARM FFmpeg 9.0.2 package. Logs are under `out/ffmpeg-venus-fix.Aw6NTc/`.
+
+The full FFmpeg 9.1 build used the feature flags and Chromium compatibility patch
+from Arch Linux ARM's `2:9.1-2` recipe. All seven shared libraries matched the
+distribution's SONAMEs and exported symbols. In QEMU, the decoder, encoder, filter,
+format, protocol and accelerator lists matched the distribution verbatim. Eight
+software H.264 frames matched by hash. `makepkg` packaged the AArch64 build as
+`ffmpeg 2:9.1-2.1`. The package and checksum are in
+`out/ffmpeg-venus-fix.Aw6NTc/full-package/`. The rootfs builder accepts the local
+package alongside the Qualcomm packages and keeps a newer distribution release.
+[Arch Linux ARM FFmpeg recipe](https://github.com/archlinuxarm/PKGBUILDs/blob/3ff0b16515b2662247daee60bd6dcb6ea9d2ed8e/extra/ffmpeg/PKGBUILD)
+
+The packaged binary and libraries also passed the same 40 unpaced Venus trials on the
+tablet. The test unpacked them to `/run` with the five newer library SONAMEs needed on
+the older live system. Each decoded frame matched the software reference. The system
+remained `running` in the same boot, the temporary bundle was removed, and the installed
+FFmpeg package stayed at `2:9.0.2-2`. See `out/ffmpeg-venus-fix.Aw6NTc/full-live.log`.
+
+### Sensor package (2026-12-01)
+
+The libssc error lifetime fix now builds as `libssc 0.4.4-1.1` with the board's
+Qualcomm package repository. The native image build upgrades to the local package
+when it is at least as recent as the installed distro release. The package passed
+the QEMU install and file checks, and a temporary live service override confirmed
+that `iio-sensor-proxy` loaded the new library and reported accelerometer and light.
+The test restored the packaged library and both sensors remained available. The
+ADSP crash path still needs its own recovery test. See `out/sensor-package.jtL2z4/`.
+
+The 16 GiB candidate in `out/rootfs-native2-next.3tkNNZ/candidate/` combines libssc
+`0.4.4-1.1` with the preview wake fix and retains the verified `native2` recovery.
+It passed the module and ext4 checks, SHA-256 verification, the QEMU userspace smoke
+and a simulated installer preflight. The installed tablet still uses its existing
+filesystem, with the preview helper updated in place.
+
+The subsequent 16 GiB candidate in `out/rootfs-native2-venus.cMDciw/candidate/`
+also includes FFmpeg `2:9.1-2.1`. Pacman verified all FFmpeg and libssc files in
+QEMU. The seven FFmpeg libraries retain the distribution ABI and package file
+list. The native release verifier matched 1,538 rootfs modules and 16 recovery
+modules, and `e2fsck -fn` and `SHA256SUMS` passed. File readback from ext4 matched
+the FFmpeg executable, libavcodec, libssc and the camera preview. Quickshell,
+Hyprland and GStreamer passed the QEMU smoke checks. The simulated installer
+accepted the exact image and kernel pair. The candidate awaits a fresh install
+and boot on the tablet.
+
+The live `native2` microSD was mounted as VFAT on `/dev/mmcblk1p1` and a read-only
+8 MiB direct read completed. The audio service and ADSP were `running` during the
+clock survey. See the [audio clock measurements](docs/AUDIO-PLAN.md#internal-clock-state-on-native2-2026-12-01).
+
 ## Offline hardware diagnostics (2026-12-01)
 
 - **Suspend.** Built `7.2.13-gts4lvwifi-pmdebug1-g36f309c07087-dirty` with `CONFIG_PM_DEBUG=y`
@@ -848,8 +955,8 @@ and the gadget bound to `a600000.usb`. USB host enumeration still needs a periph
   kernel test phase after verifying a diagnostic kernel, restores `pm_test=none` afterwards,
   and captures the power trace when available. Start with `freezer`, then test `devices` and
   `platform` separately. The kernel stops these checks before the s2idle loop. The script's
-  host-side test confirmed it rejects a regular kernel. The tablet has yet to run any of the
-  three checks. [Linux suspend debugging](https://docs.kernel.org/6.16/power/basic-pm-debugging.html)
+  host-side test confirmed it rejects a regular kernel. The live results for the trace
+  build are recorded above. [Linux suspend debugging](https://docs.kernel.org/6.16/power/basic-pm-debugging.html)
   The second build under `out/pm-trace.EnZXw3/` adds ftrace and event tracing. Its recovery
   passed offline verification, and the kernel and modules expose the power, V4L2 and vb2
   tracepoints used by the suspend and Venus tools. The updated image is in

@@ -1,10 +1,10 @@
 #!/bin/bash
-# Exercise one kernel PM test on the tablet using the diagnostic recovery.
+# Exercise one kernel PM test or check the RTC alarm while the tablet is awake.
 set -euo pipefail
 
 case ${1:-} in
-freezer|devices|platform) stage=$1 ;;
-*) printf 'Usage: %s {freezer|devices|platform}\n' "$0" >&2; exit 2 ;;
+freezer|devices|platform|rtc-active) stage=$1 ;;
+*) printf 'Usage: %s {freezer|devices|platform|rtc-active}\n' "$0" >&2; exit 2 ;;
 esac
 [ "$#" -eq 1 ] || exit 2
 
@@ -21,13 +21,57 @@ set -euo pipefail
 
 die() { printf 'suspend-smoke: %s\n' "$*" >&2; exit 1; }
 stage=$1
-[[ $(uname -r) == *gts4lvwifi-pmdebug* ]] || die 'boot the gts4lvwifi PM diagnostic kernel first'
 grep -aq 'GTS4LVWIFI' /proc/device-tree/model || die 'unexpected board'
 grep -Exq 'androidboot.em.model=SM-T720N?' < <(tr ' ' '\n' </proc/cmdline) || die 'unexpected model'
 [[ $(findmnt -no FSTYPE /) == ext4 ]] || die 'the tablet rootfs is not mounted'
+if [ "$stage" != rtc-active ]; then
+	[[ $(uname -r) == *gts4lvwifi-pmdebug* ]] || die 'boot the gts4lvwifi PM diagnostic kernel first'
+fi
 
 exec 9>/run/gts4lv-pm-test.lock
 flock -n 9 || die 'a PM test is already running'
+
+rtc_irq_count() {
+	awk '
+		NR == 1 { cpus = NF }
+		$NF == "pm8xxx_rtc_alarm" {
+			for (i = 2; i <= cpus + 1; i++) count += $i
+			found = 1
+		}
+		END { if (!found) exit 1; print count + 0 }
+	' /proc/interrupts
+}
+
+check_active_rtc_alarm() (
+	rtc=/sys/class/rtc/rtc0
+	alarm=$rtc/wakealarm
+	boot=$(cat /proc/sys/kernel/random/boot_id)
+	grep -q '^rtc-pm8xxx' "$rtc/name" || die 'the PMIC RTC is unavailable'
+	[ "$(cat "$rtc/device/power/wakeup")" = enabled ] || die 'RTC wakeup is disabled'
+	current=$(cat "$alarm")
+	[ -z "$current" ] || die 'an RTC alarm is already set'
+	before=$(rtc_irq_count) || die 'the RTC alarm interrupt is unavailable'
+	printf '+5\n' > "$alarm"
+	trap 'printf "0\n" > "$alarm"' EXIT
+	trap 'exit 130' INT
+	trap 'exit 143' TERM HUP
+	[ -n "$(cat "$alarm")" ] || die 'the RTC alarm was not armed'
+	sleep 7
+	after=$(rtc_irq_count)
+	printf 'RTC alarm IRQ count %s -> %s with tablet awake\n' "$before" "$after"
+	[ "$after" -eq "$((before + 1))" ] || die 'expected one RTC alarm interrupt'
+	[ "$(cat /proc/sys/kernel/random/boot_id)" = "$boot" ] || die 'boot ID changed'
+	printf '0\n' > "$alarm"
+	[ -z "$(cat "$alarm")" ] || die 'the RTC alarm is still armed'
+	trap - EXIT
+	systemctl is-system-running
+)
+
+if [ "$stage" = rtc-active ]; then
+	check_active_rtc_alarm
+	exit
+fi
+
 test_control=/sys/power/pm_test
 grep -Fq '[none]' "$test_control" || die 'another PM test has been selected'
 grep -wq "$stage" "$test_control" || die "PM test $stage is unavailable"

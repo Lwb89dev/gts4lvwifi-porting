@@ -10,7 +10,7 @@ owner=${1:?uid:gid for the results}
 # dependency order: qrtr first, the rest need libqrtr. pd-mapper is not built:
 # the kernel has its own (CONFIG_QCOM_PD_MAPPER, loaded as qcom_pd_mapper) and
 # a second one would answer the same service.
-order="qrtr rmtfs tqftpserv hexagonrpc"
+order="qrtr rmtfs tqftpserv hexagonrpc libssc"
 
 say() { printf '==> %s\n' "$*"; }
 
@@ -19,6 +19,11 @@ say() { printf '==> %s\n' "$*"; }
 sed -i "s/^PKGEXT=.*/PKGEXT='.pkg.tar.zst'/" /etc/makepkg.conf
 
 install -d -o builder -g builder /work /pkgout /srccache
+
+if [ -d /packages/libssc ]; then
+	pacman -S --noconfirm --needed glib2-devel gobject-introspection libqmi \
+		libqrtr-glib protobuf protobuf-c
+fi
 
 for name in $order; do
 	[ -d "/packages/$name" ] || continue

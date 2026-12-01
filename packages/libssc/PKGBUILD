@@ -1,0 +1,27 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+pkgname=libssc
+pkgver=0.4.4
+pkgrel=1.1
+pkgdesc="Qualcomm Sensor Core library with the sensor error lifetime fix"
+arch=(aarch64)
+url="https://codeberg.org/DylanVanAssche/libssc"
+license=(GPL-3.0-or-later)
+depends=(glib2 glibc libgcc libqmi libqrtr-glib protobuf-c)
+makedepends=(glib2-devel gobject-introspection meson protobuf)
+source=("$pkgname-v$pkgver.tar.gz::$url/archive/v$pkgver.tar.gz"
+        '0001-log-sensor-error-before-transfer.patch')
+sha256sums=('716d6bd6b34d2d753060c6b54c9a87e34fae75b724c763bf9ef487efa3621587'
+            'e08d12ee051bc95b8ddd7a6f4f04d36dbd7da7f0df1e48a7550651c3553b4fd7')
+
+prepare() {
+  patch -d "$pkgname" -Np1 -i "$srcdir/0001-log-sensor-error-before-transfer.patch"
+}
+
+build() {
+  arch-meson "$pkgname" build
+  meson compile -C build
+}
+
+package() {
+  meson install -C build --destdir "$pkgdir"
+}

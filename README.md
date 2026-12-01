@@ -118,6 +118,11 @@ The test compares all 60 decoded frames with a software reference. It uses
 `-readrate 1 -fps_mode passthrough` for FFmpeg because unpaced reads can return
 short output. See the [native deployment record](PROGRESS.md#regular-kernel-deployment).
 
+The FFmpeg capture-startup patch passed 40 unpaced Venus trials on each of
+FFmpeg 9.0.2 and 9.1. A local `ffmpeg 2:9.1-2.1` package keeps the Arch Linux ARM
+feature set and can be added to `out/repo/aarch64/` before building the rootfs.
+See the [build and test record](PROGRESS.md#ffmpeg-capture-startup-2026-12-01).
+
 Pass `seek-h264` or `seek-h265` to exercise GStreamer seeking on a synthetic 720p MP4.
 The tablet uses PyGObject for the live pipeline and FFmpeg for the software reference.
 These modes check forward and backward seeks, keyframe seeking and playback after
@@ -144,8 +149,8 @@ sensor colour bars were greyscale with the default EGL conversion and regained
 their colours with the CPU path.
 [Camera test results](PROGRESS.md#colour-conversion)
 
-Capture currently depends on the built-in display being awake. DPMS off can stall a
-running stream. [Display power tests](PROGRESS.md#display-power-and-camera-capture)
+The preview releases the camera when DSI-1 powers off and reopens it after wake.
+Capture while the display is off remains open. [Display power tests](PROGRESS.md#display-power-and-camera-capture)
 
 ## Native installation
 

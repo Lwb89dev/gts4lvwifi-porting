@@ -1,0 +1,137 @@
+Subject: avcodec/v4l2_m2m: wait for CAPTURE setup before draining
+
+Preserve pending input while the driver negotiates CAPTURE. Wait for the
+source-change notification when OUTPUT is full or input is at EOF. Resume
+polling after an event-only wakeup during drain.
+
+--- a/libavcodec/v4l2_m2m_dec.c
++++ b/libavcodec/v4l2_m2m_dec.c
+@@ -22,6 +22,7 @@
+  */
+ 
+ #include <linux/videodev2.h>
++#include <poll.h>
+ #include <sys/ioctl.h>
+ #include "libavutil/pixfmt.h"
+ #include "libavutil/pixdesc.h"
+@@ -34,7 +35,48 @@
+ #include "v4l2_m2m.h"
+ #include "v4l2_fmt.h"
+ 
+-static int v4l2_try_start(AVCodecContext *avctx)
++static int v4l2_output_full(const V4L2Context *output)
++{
++    if (!output->buffers || !output->num_buffers)
++        return 0;
++
++    for (int i = 0; i < output->num_buffers; i++)
++        if (output->buffers[i].status != V4L2BUF_IN_DRIVER)
++            return 0;
++
++    return 1;
++}
++
++static int v4l2_capture_format(V4L2m2mContext *s, int wait_for_format)
++{
++    struct pollfd source = { .fd = s->fd, .events = POLLPRI };
++    int ret;
++
++    if (!ioctl(s->fd, VIDIOC_G_FMT, &s->capture.format))
++        return 0;
++    if (errno != EAGAIN && errno != EINVAL)
++        return AVERROR(errno);
++    if (!wait_for_format)
++        return AVERROR(EAGAIN);
++
++    /* OUTPUT is full or at EOF. The decoder must publish the source format
++     * before another packet or the drain command can make progress. */
++    do {
++        ret = poll(&source, 1, 500);
++    } while (ret < 0 && errno == EINTR);
++    if (ret < 0)
++        return AVERROR(errno);
++    if (!ret)
++        return AVERROR(ETIMEDOUT);
++    if (!(source.revents & POLLPRI))
++        return AVERROR(EIO);
++
++    if (ioctl(s->fd, VIDIOC_G_FMT, &s->capture.format))
++        return AVERROR(errno);
++    return 0;
++}
++
++static int v4l2_try_start(AVCodecContext *avctx, int wait_for_format)
+ {
+     V4L2m2mContext *s = ((V4L2m2mPriv*)avctx->priv_data)->context;
+     V4L2Context *const capture = &s->capture;
+@@ -56,9 +98,10 @@
+ 
+     /* 2. get the capture format */
+     capture->format.type = capture->type;
+-    ret = ioctl(s->fd, VIDIOC_G_FMT, &capture->format);
+-    if (ret) {
+-        av_log(avctx, AV_LOG_WARNING, "VIDIOC_G_FMT ioctl\n");
++    ret = v4l2_capture_format(s, wait_for_format);
++    if (ret < 0) {
++        if (ret != AVERROR(EAGAIN))
++            av_log(avctx, AV_LOG_ERROR, "Could not get the capture format: %s\n", av_err2str(ret));
+         return ret;
+     }
+ 
+@@ -144,7 +187,7 @@
+         ret = ff_decode_get_packet(avctx, &s->buf_pkt);
+         if (ret < 0) {
+             if (ret == AVERROR(EAGAIN))
+-                return ff_v4l2_context_dequeue_frame(capture, frame, 0);
++                return capture->streamon ? ff_v4l2_context_dequeue_frame(capture, frame, 0) : ret;
+             else if (ret != AVERROR_EOF)
+                 return ret;
+         }
+@@ -152,6 +195,14 @@
+ 
+     if (s->draining)
+         goto dequeue;
++
++    if (!s->buf_pkt.size && !capture->streamon) {
++        if (!output->streamon)
++            return AVERROR_EOF;
++        ret = v4l2_try_start(avctx, 1);
++        if (ret < 0)
++            goto fail;
++    }
+ 
+     ret = ff_v4l2_context_enqueue_packet(output, &s->buf_pkt);
+     if (ret < 0 && ret != AVERROR(EAGAIN))
+@@ -162,13 +213,11 @@
+         av_packet_unref(&s->buf_pkt);
+ 
+     if (!s->draining) {
+-        ret = v4l2_try_start(avctx);
+-        if (ret) {
+-            /* can't recover */
+-            if (ret != AVERROR(ENOMEM))
+-                ret = 0;
++        ret = v4l2_try_start(avctx, v4l2_output_full(output));
++        if (ret == AVERROR(EAGAIN))
++            return ret;
++        if (ret < 0)
+             goto fail;
+-        }
+     }
+ 
+ dequeue:
+--- a/libavcodec/v4l2_context.c
++++ b/libavcodec/v4l2_context.c
+@@ -358,6 +358,12 @@
+              */
+             return NULL;
+         }
++
++        /* A source-change event can be the first wakeup after STOP, even
++         * when capture has just started. Keep waiting for a frame or EOS. */
++        if (ctx_to_m2mctx(ctx)->draining && !V4L2_TYPE_IS_OUTPUT(ctx->type) &&
++            !ctx->done && !(pfd.revents & (POLLIN | POLLRDNORM)))
++            goto start;
+     }
+ 
+     /* 2. dequeue the buffer */
