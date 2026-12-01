@@ -13,8 +13,11 @@ CHUNK_SIZE = 64 * 1024
 def exchange(conn, timeout, half_close):
     pending = b""
     input_done = False
-    while True:
-        readable = [conn] if input_done or pending else [conn, 0]
+    peer_eof = False
+    while not (input_done and peer_eof):
+        readable = [] if peer_eof else [conn]
+        if not input_done and not pending:
+            readable.append(0)
         ready, writable, _ = select.select(readable, [conn] if pending else [], [], timeout)
         if not ready and not writable:
             raise TimeoutError("connection made no progress")
@@ -30,9 +33,9 @@ def exchange(conn, timeout, half_close):
             continue
         data = conn.recv(CHUNK_SIZE)
         if not data:
-            if not input_done:
-                raise ConnectionError("peer closed before stdin was sent")
-            return
+            # A receive-only recovery listener can half-close before it has the image.
+            peer_eof = True
+            continue
         sys.stdout.buffer.write(data)
         sys.stdout.buffer.flush()
 

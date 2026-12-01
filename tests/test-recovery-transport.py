@@ -59,6 +59,28 @@ class RecoveryTransportTests(unittest.TestCase):
             peer.result()
         self.assertEqual(result.stdout, b"receiver ready\n" + sha256(payload).hexdigest().encode() + b"\n")
 
+    def test_payload_after_peer_half_close(self):
+        payload = b"\x00\xffgts4lv\n" * 32768
+
+        def receive_only(listener):
+            connection, _ = listener.accept()
+            with connection:
+                connection.settimeout(4)
+                connection.shutdown(socket.SHUT_WR)
+                digest = sha256()
+                while data := connection.recv(4096):
+                    digest.update(data)
+                return digest.digest()
+
+        with socket.create_server(("127.0.0.1", 0)) as listener, ThreadPoolExecutor() as pool:
+            listener.settimeout(4)
+            peer = pool.submit(receive_only, listener)
+            port = str(listener.getsockname()[1])
+            result = subprocess.run([sys.executable, "-I", CLIENT, "-w2", "127.0.0.1", port],
+                                    input=payload, capture_output=True, timeout=5, check=True)
+            self.assertEqual(peer.result(), sha256(payload).digest())
+        self.assertEqual(result.stdout, b"")
+
     def test_read_timeout(self):
         finish = Event()
 
