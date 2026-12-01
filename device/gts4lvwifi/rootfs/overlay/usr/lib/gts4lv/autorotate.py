@@ -111,6 +111,7 @@ class Rotator:
         self.current = None
         self.wanted = None
         self.lock_poll = 0
+        self.accel_poll = 0
         self.bus.signal_subscribe(
             NAME,
             "org.freedesktop.DBus.Properties",
@@ -168,14 +169,34 @@ class Rotator:
 
     def _appeared(self, _connection, _name, _owner):
         if not self._prop("HasAccelerometer"):
-            log("the sensor proxy has no accelerometer")
+            log("waiting for sensor proxy accelerometer")
+            if not self.accel_poll:
+                self.accel_poll = GLib.timeout_add_seconds(1, self._wait_accel)
             return
+        self._stop_accel_poll()
         self._update_claim()
 
     def _vanished(self, _connection, _name):
         self.claimed = False
+        self._stop_accel_poll()
+
+    def _stop_accel_poll(self):
+        if self.accel_poll:
+            GLib.source_remove(self.accel_poll)
+            self.accel_poll = 0
+
+    def _wait_accel(self):
+        if not self._prop("HasAccelerometer"):
+            return True
+        self.accel_poll = 0
+        self._update_claim()
+        return False
 
     def _update_claim(self):
+        if not self._prop("HasAccelerometer"):
+            self.claimed = False
+            return
+        self._stop_accel_poll()
         locked = os.path.exists(lock_path())
         if locked and self.claimed:
             self.claimed = not self._call("ReleaseAccelerometer")
@@ -183,10 +204,13 @@ class Rotator:
         elif not locked and not self.claimed:
             self.claimed = self._call("ClaimAccelerometer")
             if self.claimed:
+                log("claimed accelerometer")
                 self._rotate(self._prop("AccelerometerOrientation"))
 
     def _changed(self, _connection, _sender, _path, _interface, _signal_name, params):
         _interface_name, changed, _invalidated = params.unpack()
+        if changed.get("HasAccelerometer"):
+            self._update_claim()
         if "AccelerometerOrientation" in changed and self.claimed:
             self._rotate(changed["AccelerometerOrientation"])
 

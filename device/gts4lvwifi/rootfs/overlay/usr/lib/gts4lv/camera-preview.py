@@ -23,11 +23,28 @@ def panel_state(path):
     return next((item for item in monitors if item["name"] == "DSI-1"), None)
 
 
+def hypr_socket():
+    runtime = os.environ.get("XDG_RUNTIME_DIR")
+    if not runtime:
+        return None
+    hypr_dir = Path(runtime) / "hypr"
+    signature = os.environ.get("HYPRLAND_INSTANCE_SIGNATURE")
+    if signature:
+        return hypr_dir / signature / ".socket.sock"
+    if not hypr_dir.is_dir():
+        return None
+    for entry in sorted(hypr_dir.iterdir()):
+        sock = entry / ".socket.sock"
+        if sock.exists():
+            return sock
+    return None
+
+
 def preview(camera, target):
     Gst.init(None)
     pipeline = Gst.parse_launch(
         "pipewiresrc name=camera ! queue ! video/x-raw,width=640,height=480 ! "
-        "videoconvert ! waylandsink name=display sync=false"
+        "videoconvert ! glimagesink name=display sync=false"
     )
     source = pipeline.get_by_name("camera")
     display = pipeline.get_by_name("display")
@@ -37,8 +54,6 @@ def preview(camera, target):
     source.set_property("target-object", target)
     source.set_property("stream-properties", props)
 
-    runtime = os.environ.get("XDG_RUNTIME_DIR")
-    signature = os.environ.get("HYPRLAND_INSTANCE_SIGNATURE")
     rotation = 0
     playing = None
 
@@ -57,9 +72,9 @@ def preview(camera, target):
         if panel is None:
             return GLib.SOURCE_CONTINUE
 
-        # The sensors are upright in native landscape. They face opposite ways.
+        # The sensors are upright in native landscape and face opposite ways.
         transform = panel["transform"]
-        method = (transform if camera == "front" else -transform) % 4
+        method = (transform if camera == "rear" else -transform) % 4
         if method != rotation:
             display.set_property("rotate-method", method)
             rotation = method
@@ -88,8 +103,8 @@ def preview(camera, target):
     GLib.unix_signal_add(GLib.PRIORITY_DEFAULT, signal.SIGINT, stop)
     GLib.unix_signal_add(GLib.PRIORITY_DEFAULT, signal.SIGTERM, stop)
     try:
-        if runtime and signature:
-            path = Path(runtime) / "hypr" / signature / ".socket.sock"
+        path = hypr_socket()
+        if path is not None:
             update_panel(path)
             GLib.timeout_add(500, update_panel, path)
         if playing is None:

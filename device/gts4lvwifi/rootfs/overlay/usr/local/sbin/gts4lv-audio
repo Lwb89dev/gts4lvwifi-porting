@@ -22,6 +22,7 @@ amps="FL FR RL RR"
 level_raw=721 # -12 dB; 0.125 dB per step, 817 is 0 dB
 limit_raw=721 # never above the validated automatic-playback ceiling
 rest_raw=337 # -60 dB, while the protection is being loaded
+protection_fw_id=0x000400a4 # Samsung Tab S5e speaker protection firmware
 
 die() { echo "gts4lv-audio: $*" >&2; exit 1; }
 
@@ -41,6 +42,34 @@ set_volume() { # <raw>, all four, read back
 	done
 }
 
+protected_amp_count() {
+	local amp addr dsp loaded=0
+	for addr in 0040 0041 0042 0043; do
+		for amp in /sys/kernel/debug/asoc/*/cs35l41.*-"$addr"; do
+			dsp=$amp/DSP1
+			if [ -r "$dsp/booted" ] && [ -r "$dsp/fw_id" ] &&
+				[ "$(cat "$dsp/booted")" = Y ] &&
+				[ "$(cat "$dsp/fw_id")" = "$protection_fw_id" ]; then
+				loaded=$((loaded + 1))
+				break
+			fi
+		done
+	done
+	printf '%s\n' "$loaded"
+}
+
+warm_up_speakers() {
+	local cursor messages
+	local enable_error='cs35l41 [0-9]+-004[0-3]: Enable\(1\) failed'
+	cursor=$(journalctl -k -b -n 1 --show-cursor --no-pager | sed -n 's/^-- cursor: //p')
+	[ -n "$cursor" ] || return 1
+	timeout 3 aplay -q -D hw:0,0 -f S16_LE -r 48000 -c 2 -d 1 /dev/zero || return 1
+	sleep 1
+	# ASoC can log a failed amp power-up even when aplay exits successfully.
+	messages=$(journalctl -k -b --after-cursor "$cursor" --no-pager -o cat) || return 1
+	[[ ! $messages =~ $enable_error ]]
+}
+
 start() {
 	[ -d /run/gts4lv-fw/cirrus ] || die "run gts4lv-firmware first"
 	/usr/local/sbin/gts4lv-dsp start adsp
@@ -55,17 +84,20 @@ start() {
 	for a in $amps; do
 		amixer -c0 cset name="$a DSP1 Preload Switch" on > /dev/null || die "preload $a"
 	done
-	sleep 3
-	local loaded
-	loaded=$(dmesg | grep -oE 'cs35l41 [0-9]+-004[0-3]: DSP1: Protection' | sort -u | wc -l) || true
-	[ "$loaded" -ge 4 ] || die "the protection firmware is not loaded on all four amplifiers ($loaded of 4)"
+	# Boot messages can expire from the kernel ring buffer during a long session.
+	local loaded=0
+	for _ in $(seq 30); do
+		loaded=$(protected_amp_count)
+		[ "$loaded" -eq 4 ] && break
+		sleep 0.1
+	done
+	[ "$loaded" -eq 4 ] || die "the protection firmware is not loaded on all four amplifiers ($loaded of 4)"
 	for a in $amps; do
 		amixer -c0 cset name="$a PCM Source" DSP > /dev/null || die "pcm source $a"
 	done
 	amixer -c0 cset name="SEC_TDM_RX_0 Audio Mixer MultiMedia1" on > /dev/null || die "routing"
-	# the first power-up after the firmware is loaded needs the DSP started by a stream
-	timeout 3 aplay -q -D hw:0,0 -f S16_LE -r 48000 -c 2 -d 1 /dev/zero > /dev/null 2>&1 || true
-	sleep 1
+	# Start the DSPs with silence while the gain is still at the resting level.
+	warm_up_speakers || warm_up_speakers || die "amplifier warm-up failed at the resting volume"
 	for a in $amps; do
 		amixer -c0 cset name="$a Analog PCM Volume" 0 > /dev/null || die "analog gain $a"
 	done

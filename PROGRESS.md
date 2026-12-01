@@ -63,16 +63,18 @@ This is the single narrative of the work performed on the SM-T720. Line-by-line 
 | Bluetooth | The native installation paired with the development PC and reconnected on request after a tablet reboot. Phone audio through the tablet speakers was verified on the older file-backed image | Both BlueZ instances reported paired, bonded and connected after the PC reconnected |
 | Modem DSP | Stable and started by a unit | Measured |
 | Battery/charging (SM5705) | Working | Measured |
-| Touch (FTS1BA90A) | Custom interrupt-driven driver; 19,153 evdev events, 173 contacts, up to four fingers; persistent DSI-1 `transform=3` | Owner, `touch-summary.py`, Hyprland capture |
-| Display (`msm` plus panel) | **Working**: complete SMPTE bars, no visible seam, brightness and refresh tested; text console and compositor off/on remain open | Owner |
+| Touch (FTS1BA90A) | Custom interrupt-driven driver with persistent DSI-1 `transform=3`. Touch worked after display wake. Edge coverage remains open | Owner, `touch-summary.py`, Hyprland capture |
+| Display (`msm` plus panel) | **Working** with SMPTE bars, brightness, refresh, VT8 text and Power-key display off/on in Hyprland | Owner |
 | GPU | **Working**: Freedreno FD615, OpenGL 4.6/ES 3.2, Turnip Vulkan 1.3, no software fallback | `scripts/gpu-smoke.sh` |
 | Speaker audio | **Working** with protection DSP and PipeWire; all four speakers produce sound; the automatic path starts before SDDM with a -12 dB hardware ceiling and 0 analog gain | Owner, PipeWire and I2C registers |
-| Internal codec and microphone capture | **Blocked**: both capture and playback through the internal codec crash the ADSP with an AHB bus hang near `0x62…` | Six crashes measured. Bluetooth and USB headsets use separate paths |
+| Internal codec and microphone capture | **Blocked**: both capture and playback through the internal codec crash the ADSP with an AHB bus hang in `0x62ec00xx` (`0x62ec001c`/`0x62ec0028`) even when `INT3` bit-clock and `LPAIF_DIG_CLK` return 0; Q6AFE core clock (`0x100f3`) and `0x100f4` votes are rejected | Eight crashes and four clock probes measured. Bluetooth and USB headsets use separate paths |
 | ADSP | Starts and stops cleanly when handled by name | Measured |
-| SSC sensors | Working after synchronized testing: light, magnetometer, compass, accelerometer and autorotation; no proximity sensor | `ssccli`, D-Bus and live rotation tests |
-| Suspend/resume | Unsupported: s2idle powered the tablet down but did not resume; all systemd sleep modes and the Omamobile menu action are disabled | Live test and `CanSuspend = no` |
+| SSC sensors | Working after synchronized testing: light, magnetometer, compass, accelerometer and autorotation; `libssc 0.4.4-1.1` survived ADSP crash/stop without SIGSEGV; no proximity sensor | `ssccli`, D-Bus and live rotation tests |
+| Suspend/resume | **Power-key and RTC wake verified** with the ADSP stopped and `cpu-sleep-0-0` disabled (WFI-only). The power-key trial exposed amplifier timeouts after resume. Systemd sleep remains disabled (`CanSuspend = no`) | `pm_test=platform`, four RTC cycles and one power-key cycle |
 | microSD | Card insertion, desktop automount, read/write and mount after reboot verified | A 14.9 GiB SDHC card on `mmc1` negotiated SDR104. An 8 MiB write and direct readback had matching SHA-256 |
-| Cameras and video codec | Both cameras feed a 640×480 Wayland preview and can record H.264 after a fresh boot. One boot developed a no-frame stall that cleared on reboot. The installed Venus modules pass GStreamer H.264 encode/decode and paced FFmpeg hardware decode | Thirty-second capture runs received over 3,400 frames per camera. Both cameras produced decodable 30 fps MP4s. Both Venus decoders returned all 60 frames with software-identical pixels. GStreamer encoded 60 decodable H.264 frames |
+| Bluetooth audio | PC-to-tablet A2DP playback worked through the tablet speakers on `native2`. Tablet-to-headset and native phone playback remain open | Owner and PipeWire |
+| USB host | Forced host mode registered the xHCI root hubs. The attached flash drive did not enumerate | USB role switch and kernel log |
+| Cameras and video codec | Both cameras feed upright 640×480 Wayland previews and record H.264 through GStreamer. OBS recorded the front camera at 720p. Venus passed unpaced FFmpeg hardware decode with the patched package | Owner, GStreamer, OBS and FFmpeg frame hashes |
 | Poweroff/reboot | Working: reboot returns normally; secure PS_HOLD performs a real shutdown, and a cable-triggered cold boot is intercepted in display-off/USB-off charging mode instead of restarting Omarchy | PMIC reason registers and live poweroff tests |
 | M8 Omarchy | The exact audio-inclusive image passed a clean reinstall, hands-off boot and reboot with systemd running, zero failed units and the mobile graphical/audio stack active | Offline verifiers and live tablet |
 | M9 packages/CI | Partial: build and verification scripts exist; final release workflow remains | Repository |
@@ -131,14 +133,16 @@ Bluetooth and speaker initialization were running. This session read recovery an
 
 ### Next blocks, in order
 
-1. Isolate the CAMSS resource that depends on the display being awake. Validate colour accuracy,
-   exposure and preview rotation with a reference scene. Complete an OBS recording after granting access.
-2. Verify Bluetooth headset playback and phone audio on the native installation. Investigate
-   microphone support once the ADSP codec path can be tested safely.
-3. Extend Venus testing to other codec profiles and resolution sequences. Investigate short output
-   from unpaced FFmpeg.
-4. Remaining hardware work includes suspend/resume, USB host, display console and touch after display-off.
-5. Build and verify the final release artifacts from a clean checkout at the release commit.
+1. Validate camera colour and exposure with a reference scene. Find a rear-camera OBS mode
+   that yields usable frames and isolate the CAMSS resource tied to DSI-1. The tested
+   `MASTER_CAMNOC_HF0_UNCOMP` and `gcc_camera_axi_clk` votes were insufficient with the display off.
+2. Verify tablet-to-headset Bluetooth playback and phone audio on the native installation. Internal codec
+   capture remains blocked by the `0x62ec00xx` AHB hang.
+3. Restore the TDM speaker path after `s2idle`, then validate a `systemd-sleep` ADSP stop/start
+   hook and measure battery drain before enabling WFI-only sleep.
+4. Verify touch along the edges and bring up automatic USB host role and OTG VBUS.
+5. Build and verify the final release artifacts from a clean checkout at the release commit, then
+   install and run the full post-install check on the tablet.
 
 The [completion report](docs/PORTING-ROADMAP.md#completion-report) gives the acceptance checks for
 the first release and records the remaining hardware work.
@@ -713,7 +717,12 @@ DSI-1 was off, and the front stream stayed stalled after one wake. `titan_top_gd
 the observed CAM_CC clocks kept their counts and rates. The SDM670 interconnect tables
 show a separate uncompressed camera path and a shared `MM1` group with the DPU. The
 diagnostic module under `out/camera-uncomp.287iZc/` was built for `native2` to vote only
-on `MASTER_CAMNOC_HF0_UNCOMP` to `SLAVE_CAMNOC_UNCOMP`. Its live trial remains open.
+on `MASTER_CAMNOC_HF0_UNCOMP` to `SLAVE_CAMNOC_UNCOMP`. Because the board DTB exposes
+`compatible = "qcom,sdm670-mtp"` with `model` prefixed `"Samsung GTS4LVWIFI PROJECT"`,
+the probe was updated to check the board `model` and rebuilt for `native2`. Loaded in RAM,
+it registered a `200000` avg / `400000` peak vote in `interconnect_summary`; with `DSI-1`
+off, both rear and front streams still logged `0` VFE interrupts over 2 s and resumed to
+`484` and `482` VFE interrupts over 2 s on wake before unloading cleanly (`uncomp-live.log`).
 
 The preview now releases the pipeline on DSI-1 DPMS off and reopens it on wake. The
 rear and front previews returned to 246 and 244 VFE IRQs per second respectively after
@@ -724,12 +733,35 @@ lenses. Starting the front preview while DSI-1 was already off produced no VFE I
 until wake. It then produced 244 per second. The previous installed helper is backed
 up under `out/camera-uncomp.287iZc/`.
 
+The owner confirmed both live previews were upright after switching the preview to
+`glimagesink` and applying opposite rotation signs for the two cameras. The rear
+640×480 preview looked soft. A reference colour and exposure check is still open.
+OBS Studio 32.2.2 captured the front camera through the PipeWire Camera portal at
+1280×720 using `BGRx`. The 3.8-second H.264/AAC MP4 decoded to 114 distinct video
+frames. In the rear-camera 720p trial, libcamera selected its 4128×3096 SoftISP
+input mode and OBS recorded black frames.
+
 ## Bluetooth audio profile on the native installation
 
 The paired PC requested the tablet's A2DP Sink profile. BlueZ reported a successful connection,
 the PC created a stereo 48 kHz PipeWire sink, and the tablet created an AAC A2DP media node.
-The PC adapter was subsequently soft-blocked. Continuous audio transfer and headset playback
-remain open. The profile log is under `out/bluetooth-check/`. [BlueZ Device API](https://bluez.readthedocs.io/en/latest/device-api/)
+On a later test, the PC sink was `RUNNING` during a six-second stereo tone sequence and the
+owner heard the sound from the tablet speakers. Native playback from a phone and output to
+a Bluetooth headset remain open. The profile log is under `out/bluetooth-check/`.
+[BlueZ Device API](https://bluez.readthedocs.io/en/latest/device-api/)
+
+## Native USB host and display checks (2026-12-01)
+
+With a passive USB flash drive attached, the role switch stayed in `device` mode. Forcing
+`host` brought up the xHCI USB 2.0 and 3.0 root hubs without enumerating the drive. The test
+restored gadget mode and USB SSH. Automatic Type-C role switching and SM5705 OTG VBUS remain open.
+
+Hyprland now binds XKB `code:160` for the board's `KEY_SCREENLOCK` and forwards the press
+and release to `omamobile-keys`. The owner confirmed that the short press blanks and wakes
+the display and that touch responds after wake. The owner also confirmed the MSM text console
+was readable on VT8 before returning to Hyprland on VT1. Touch coverage at the edges still
+needs a dedicated check. After a sensor-proxy restart, the autorotation helper successfully
+claimed the accelerometer once `HasAccelerometer` became true.
 
 ## Native Wi-Fi reconnection
 
@@ -813,7 +845,7 @@ SDDM had an active Wayland session on `seat0`. Freedreno FD615 and Turnip Adreno
 passed the graphics checks. The touchscreen was exposed as `event3`. On the MSM framebuffer,
 writing text on VT8 changed the framebuffer bytes and kept the count of `sys_imageblit`
 system-memory warnings at zero. The test switched back to VT1. A visual check of the
-terminal output remains open. See `out/native2-live.bPYLDD/`.
+terminal output passed in the later test above. See `out/native2-live.bPYLDD/`.
 
 Venus on `native2` passed H.264 encode and decode at 640×480 and 1920×1080 at 30 fps.
 GStreamer and paced FFmpeg produced 60 software-identical decoded frames at each size.
@@ -829,8 +861,8 @@ from the existing ext4 root and reached `running`. In `pm_test=freezer`, the ker
 thawed processes in the same boot. About 51 ms after its recorded suspend exit, the ADSP logged
 a fatal error and started remoteproc recovery. `iio-sensor-proxy` then logged a SIGSEGV and
 systemd entered `degraded`. The `devices` phase also returned in the same boot, with zero
-kernel suspend failures and the sensor service still failed. The `platform` phase was held
-back. Both completed tests restored `pm_test=none`.
+kernel suspend failures and the sensor service still failed. Both completed tests restored
+`pm_test=none`.
 
 The saved `devices` trace contains 2,056 paired callbacks with zero errors. Wi-Fi
 was the longest at 1.83 seconds to suspend and 0.33 seconds to resume. The display
@@ -838,8 +870,42 @@ controller took 152 ms to suspend and 48 ms to resume. The awake `native2` syste
 has RTC and power-key wakeup enabled. A five-second RTC alarm raised exactly one
 `pm8xxx_rtc_alarm` interrupt, in the same boot, and the alarm was cleared.
 `scripts/suspend-smoke.sh rtc-active` repeats that check without entering suspend.
-The RTC alarm still needs verification as a wake source during s2idle.
-Logs are under `out/ffmpeg-venus-fix.Aw6NTc/power-*.log`.
+
+Later on `pmdebug2`, the `platform` phase initially completed `4,254` ftrace callbacks (`success 1, fail 0`)
+and resumed in the same boot, after which the ADSP crashed 49 ms past `PM: suspend exit`
+(`:0:EX:kernel:0:IST46:128:PC=f004657c`) and `iio-sensor-proxy` dumped core on a `libgudev`
+uevent during ADSP recovery. With `gts4lv-audio stop` (`adsp: offline`) and `iio-sensor-proxy`
+stopped beforehand, `scripts/suspend-smoke.sh rtc-active` passed (`0 -> 1` IRQ) and
+`scripts/suspend-smoke.sh platform` completed cleanly (`4,026` callbacks, `success 2`,
+`systemd running`, no ADSP crash). The `processors` and `core` `pm_test` modes are
+unsupported by Linux `s2idle`.
+
+A controlled real `s2idle` (`pm_test=none`) with `+8` s RTC wakealarm (`adsp: offline`)
+succeeded on `pmdebug2`: the tablet woke from `IRQ 148` (`pm8xxx_rtc_alarm`, `rtc_irq 1 -> 2`)
+with the same `boot_id`, and `systemd`, Wi-Fi, `gts4lv-audio`, `iio-sensor-proxy` and
+`scripts/gpu-smoke.sh` all recovered (`s2idle-rtc.log`). Two consecutive `+6` s `s2idle` RTC
+cycles stopping and restarting audio/sensors around sleep also passed (`success 4`, `success 5`,
+`s2idle-repeat.log`). After restoring the `native2` recovery (`96fddce0...`), one `+6` s
+`s2idle` RTC wake cycle passed directly on `native2` (`rtc_irq 0 -> 1`, `boot_id` unchanged,
+`gts4lv-audio: ready`, both sensors true, `systemd running`; `native2-s2idle.log`).
+`gts4lv-cpu-stability` keeps `cpu-sleep-0-0` disabled (WFI-only `s2idle`). Logs for
+the timed tests are under `out/pm-trace.EnZXw3/` and `out/ffmpeg-venus-fix.Aw6NTc/power-*.log`.
+
+A later `native2` power-key trial resumed in the same boot after 61 seconds, with a successful
+return from `/sys/power/state` and `suspend_stats/success` increasing from 1 to 2. The
+`pm8941_pwrkey` IRQ count increased by two while the RTC IRQ count stayed at one, even
+though the fallback alarm was set for 45 seconds. Both sensor properties returned true.
+All four speaker amplifiers reported `Enable(1) failed: -110` during playback setup after
+resume. The existing audio helper also reported `0 of 4` protection DSPs because the boot
+messages had aged out of `dmesg`. The running driver still reported `booted=Y` and firmware
+ID `0x000400a4` for each amp. Systemd sleep remains disabled pending reliable speaker
+recovery, an ADSP stop/start hook and battery-drain measurements.
+
+A normal reboot restored the speaker path on `native2`. The updated helper checks the
+four live DSP states before using a silent PCM stream to start the amplifiers and checks
+for new power-up timeouts before raising the gain. Two consecutive runs on the rebooted
+tablet passed without new amplifier or AFE errors. All four amps read back raw gain `721`
+(-12 dB) with DSP routing. The tested helper was installed on the tablet.
 
 The sensor proxy core backtrace ended in `strlen` through GLib logging. It points into the
 libssc 0.4.4 sensor-disable callback. The installed binary and matching release source both
@@ -917,6 +983,16 @@ the older live system. Each decoded frame matched the software reference. The sy
 remained `running` in the same boot, the temporary bundle was removed, and the installed
 FFmpeg package stayed at `2:9.0.2-2`. See `out/ffmpeg-venus-fix.Aw6NTc/full-live.log`.
 
+The same package also passed five unpaced 1080p runs each of H.264 High and HEVC
+Main in MP4. The 90-frame clips contained 57 and 71 B-frames respectively.
+Venus matched the software reference for every frame hash, timestamp and frame
+duration. See `out/ffmpeg-repro.00TiHm/venus-1080p/live.log`.
+
+The reproducible recipe was also built in an AArch64 chroot and packaged alongside
+the Qualcomm packages. The six package checksums passed, and the rebuilt FFmpeg matched
+the stock version's shared-library SONAMEs, exported symbols, installed paths and
+QEMU capability lists. See `out/ffmpeg-repro.00TiHm/repo/` and `full-smoke/`.
+
 ### Sensor package (2026-12-01)
 
 The libssc error lifetime fix now builds as `libssc 0.4.4-1.1` with the board's
@@ -924,8 +1000,17 @@ Qualcomm package repository. The native image build upgrades to the local packag
 when it is at least as recent as the installed distro release. The package passed
 the QEMU install and file checks, and a temporary live service override confirmed
 that `iio-sensor-proxy` loaded the new library and reported accelerometer and light.
-The test restored the packaged library and both sensors remained available. The
-ADSP crash path still needs its own recovery test. See `out/sensor-package.jtL2z4/`.
+The test restored the packaged library and both sensors remained available.
+See `out/sensor-package.jtL2z4/`.
+
+After the temporary test, `libssc 0.4.4-1.1` was installed on the native tablet
+through pacman. The packaged library hash matched the running system's copy,
+`iio-sensor-proxy` loaded it after a service restart, and both sensor properties
+returned true. The same boot remained `running`. During the later `INT3` ADSP
+crash and clean stop on `native2`, `iio-sensor-proxy` deactivated cleanly without
+SIGSEGV (`Deactivated successfully`) and restored both sensor properties after
+restart. The signed stock package and the installation record are under
+`out/native2-libssc-live.*`.
 
 The 16 GiB candidate in `out/rootfs-native2-next.3tkNNZ/candidate/` combines libssc
 `0.4.4-1.1` with the preview wake fix and retains the verified `native2` recovery.

@@ -31,7 +31,8 @@ jobs:
             device/gts4lvwifi/initramfs/boot-android \
             device/gts4lvwifi/rootfs/*.sh \
             device/gts4lvwifi/rootfs/overlay/usr/local/sbin/* \
-            packages/*.sh
+            packages/*.sh \
+            packages/ffmpeg/*.sh
 
       - name: Workflow YAML
         run: yamllint .github/workflows

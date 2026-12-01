@@ -17,16 +17,17 @@ later measurements. See [the hardware matrix](HARDWARE-MATRIX.md) and [the live 
 | 1 | M7.7 battery | done |
 | 2 | M7.5 Wi-Fi | done, reconnects by itself after a reboot |
 | 3 | M7.1 microSD | A 14.9 GiB SDHC card negotiated SDR104, automounted VFAT, passed an 8 MiB direct readback and mounted again after reboot |
-| 4 | M7.4 touch | done through evdev and Hyprland (own driver); the DSI panel uses persistent touch transform 3. Resume after display-off remains open |
+| 4 | M7.4 touch | Touch works through evdev and Hyprland and after display wake. The DSI panel uses persistent touch transform 3. The four edges still need a dedicated check |
 | 5 | M7.6 audio | The protected speakers start before SDDM with a -12 dB hardware ceiling. The internal codec crashes the ADSP and microphone capture is blocked. USB and Bluetooth headset output need their own tests |
-| 6 | M7.2 display | done (colour bars, brightness, about 63 Hz); text console on msm and compositor behaviour open |
+| 6 | M7.2 display | Colour bars, brightness, about 63 Hz, readable MSM text console on VT8 and Power-key display off/on verified |
 | 7 | M7.3 GPU | done: Freedreno `FD615` (OpenGL 4.6 / ES 3.2), Turnip `Adreno 615` (Vulkan 1.3) and Hyprland mobile scan-out on DSI-1 |
 | 8 | M7.8 sensors | working for light, magnetometer, compass and LSM6DSM motion through ADSP SSC; synchronized movement changed both raw acceleration and the proxy orientation. Proximity is not advertised. Device-specific Omarchy autorotation and its touch compensation passed live tests |
-| 9 | M7.9 suspend | tested once: s2idle powered down but could not resume. Suspend/hibernate are blocked by systemd and removed from the Omamobile menu until kernel resume support exists |
-| 10 | M7.10 cameras, video codec | Both cameras passed 30-second capture and produced decodable MP4s in GStreamer. Their previews follow the internal display transform. CPU colour conversion restored the sensor test colours. Venus passes H.264 encode and decode at 480p, 720p and 1080p at 30 fps |
+| 9 | M7.9 suspend | RTC and Power-key wake passed with the ADSP stopped and `cpu-sleep-0-0` disabled (WFI-only). Systemd sleep remains disabled because the speaker amps timed out after resume |
+| 10 | M7.10 cameras, video codec | Both cameras produced decodable GStreamer MP4s and upright previews. OBS recorded the front camera at 720p. Venus passes H.264 encode and decode at 480p, 720p and 1080p and unpaced H.264 and HEVC decode with patched FFmpeg |
 | not in the plan | M8 Omarchy Mobile | Running on the tablet with the mobile profile, hardware GPU, Hyprland, Quickshell, squeekboard and calibrated touch. The native root on `userdata` reached the SDDM Wayland session after a controlled reboot with zero failed units |
 | not in the plan | poweroff | working: the PON driver performs secure PS_HOLD shutdown; if attached USB causes a CBL-only cold boot, initramfs enters display-off/USB-off charging mode instead of restarting Omarchy |
-| not in the plan | Bluetooth | Phone audio played through the speakers on the file-backed installation. The native root paired with the development PC, retained its bond and reconnected on a PC request after reboot |
+| not in the plan | Bluetooth | Phone audio played through the speakers on the file-backed installation. On `native2` the development PC reconnected after reboot and played a six-second A2DP test through the tablet speakers |
+| not in the plan | USB host | Forced host mode registered the xHCI root hubs. The attached flash drive did not enumerate |
 
 Open hazards still true: the ADSP must not be running at a reset; hardware numbers (`remoteprocN`, I2C
 bus, interfaces) change between boots; the amplifiers are never played without the protection firmware
@@ -53,11 +54,11 @@ battery and charging, and cable-aware poweroff. These measurements cover the Wi-
 
 | Area | What remains |
 | --- | --- |
-| Suspend and resume | Find why s2idle fails to wake and verify repeated timed and power-key wake cycles. The current image keeps sleep disabled |
-| Microphones and headsets | Identify and test the tablet's actual microphone routing without triggering the internal-codec ADSP hang. Test playback to Bluetooth and USB headsets separately |
-| Bluetooth profiles | Automatic reconnection and tablet-to-headset playback remain open. Manual PC reconnection after reboot and the microSD smoke test passed |
-| Cameras and video | Isolate the CAMSS resource that depends on the display being awake. The preview now reopens both cameras on display wake. Visually verify colour accuracy, exposure and preview rotation, and complete recording in OBS after the portal grant. Venus passed 480p → 1080p → 480p on H.264 and 8-bit H.265. More codec profiles remain open |
-| Display, touch and USB | Verify touch after display-off and at the edges, text output on the MSM framebuffer, and USB host mode |
+| Suspend and resume | Fix the post-resume amplifier timeouts, validate a `systemd-sleep` ADSP stop/start hook, and measure WFI-only sleep power draw before enabling sleep |
+| Microphones and headsets | Internal digital codec (`0x62ec001c`/`0x62ec0028`) triggers ADSP `ABTimeout` even with `INT3` bit-clock and `LPAIF_DIG_CLK` accepted (`0x100f3` core clock and `0x100f4` votes rejected). Test playback to Bluetooth and USB headsets separately |
+| Bluetooth profiles | Verify automatic reconnection, native phone playback and tablet-to-headset playback |
+| Cameras and video | Isolate the CAMSS resource tied to the display. Verify colour and exposure with a reference scene and find a working OBS profile for the rear camera. More Venus codec profiles remain open |
+| Touch and USB | Check the four touchscreen edges. Implement automatic host role and OTG VBUS, then verify peripheral enumeration |
 
 For a first release with documented limitations, prioritize the native install/recovery round trip
 and the build artifacts. Suspend, microphone capture and camera recording remain the largest

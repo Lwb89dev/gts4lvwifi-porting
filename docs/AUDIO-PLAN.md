@@ -300,3 +300,65 @@ The live Qualcomm clock framework reported `LPASS_CLK_ID_INT_MCLK_0` enabled at
 showed zero enable and prepare counts. The three multimedia ALSA PCM nodes were
 present. These were read-only observations before any internal-codec stream.
 Logs are under `out/native2-peripherals.*`.
+
+## INT3 bit-clock diagnostics (2026-12-01)
+
+The Samsung machine driver sets the INT3 bit clock before selecting the DAI
+format and returns immediately if the clock request fails. At 48 kHz with two
+16-bit slots it requests 1.536 MHz, the same fixed rate as the current port.
+The `sm8250` machine driver in `native2` discards the return value of
+`snd_soc_dai_set_sysclk()` in its INT3 capture startup. This leaves an open
+question about whether the DSP accepts the bit-clock request before the AFE
+port timeout. [Samsung machine driver](https://github.com/LineageOS/android_kernel_samsung_sdm670/blob/a30605a54f3b92627d868f169c72ef9c6ef82123/techpack/audio/asoc/sdm660-internal.c)
+
+The software pinmux assignments on the running tablet match the downstream
+PDM clock, sync, TX and RX mux slots on GPIOs 18, 19, 20, 21, 23 and 25.
+The check used `pinmux-pins` with the protected speaker service active and
+the internal codec idle. See `out/native2-int3-clock.FGhPMX/active-pdm-mux.log`.
+[Samsung LPASS pin configuration](https://github.com/LineageOS/android_kernel_samsung_sdm670/blob/a30605a54f3b92627d868f169c72ef9c6ef82123/arch/arm64/boot/dts/qcom/sdm670-lpi.dtsi)
+
+The diagnostic `snd-soc-sm8250.ko` in `out/native2-int3-clock.FGhPMX/` records
+the clock request result and returns the error if it fails. The change is
+limited to INT3 capture startup. The trial module and the backup original have
+matching name, vermagic, dependencies and aliases.
+
+Supervised trials on `native2` established four negative results:
+
+1. `gts4lv-codec-clock-probe.ko` (`native2` vermagic): `try_vote=0` reported
+   `mclk` enabled at 9.6 MHz (`1`); `try_vote=1` (`LPASS_HW_DCODEC_VOTE`)
+   returned `cmd = 0x100f4 returned error = 0x3` (`Unknown cmd 0x100f4`) and
+   `-ETIMEDOUT`, leaving the ADSP `running`.
+2. `out/audio-clock-probe2/gts4lv-cdc-core-probe.ko`: `LPASS_CLK_ID_INTERNAL_DIGITAL_CODEC_CORE`
+   (`50`, `0x303`) returned `-22` (`cmd = 0x100f3 returned error = 0x2`) at
+   4.8, 9.6, 12.288 and 19.2 MHz; `LPASS_HW_MACRO_VOTE` (`102`) returned
+   `Unknown cmd 0x100f4` (`-110`), and `LPASS_CLK_ID_TX_CORE_MCLK` (`57`)
+   returned `-22`.
+3. Loading `out/native2-int3-clock.FGhPMX/snd-soc-sm8250.ko` in RAM and
+   running `arecord` on `hw:0,2` (`LPI_MI2S_TX_3`) logged
+   `INT3 MI2S bit clock 1536000 Hz returned 0`, followed 69 ms later by
+   `ABTimeout: AHB Bus hang is detected, Number of bus hang detected := 1 , addr0 = 0x62ec0028 , addr1 = 0x0`
+   (`LPASS_CDC_CLK_PDM_CTL`) and `AFE enable for port 0x1035 failed -110`.
+4. A follow-up `out/native2-int3-clock-dig/snd-soc-sm8250.ko` also called
+   `snd_soc_dai_set_sysclk(..., LPAIF_DIG_CLK, 9600000, ...)` (`AFE_PARAM_ID_INT_DIGITAL_CDC_CLK_CONFIG`)
+   before the bit-clock request. Both clock calls returned `0`, followed 77 ms
+   later by `ABTimeout` at `addr0 = 0x62ec001c` (`LPASS_CDC_CLK_OTHR_CTL`).
+
+The original `snd-soc-sm8250.ko` was restored and `gts4lv-audio`, `wireplumber`
+and `iio-sensor-proxy` returned to `running`. During the first ADSP crash and
+clean stop, `iio-sensor-proxy` with installed `libssc 0.4.4-1.1` deactivated
+cleanly without SIGSEGV and restored both sensor properties after restart.
+Logs are under `out/native2-int3-clock.FGhPMX/clock-probe/`,
+`out/native2-int3-clock.FGhPMX/live-capture/` and `out/native2-int3-clock-dig/live/`.
+
+## Speaker readiness after resume (2026-12-01)
+
+The power-key `s2idle` trial resumed with the ADSP restarting and the sensors available.
+All four speaker amps timed out during power-up. Their DSP state still showed `booted=Y`
+and the Samsung protection firmware ID `0x000400a4`. The old startup check relied on
+boot messages that had already aged out of `dmesg`, so it reported zero protected amps.
+
+`gts4lv-audio start` now checks the live DSP state in debugfs and looks for new amplifier
+power-up failures during a silent warm-up. It keeps the resting level at -60 dB when
+either check fails. An orderly reboot restored the speaker path and two silent startup
+tests passed at the usual -12 dB ceiling. The cause of the post-resume power-up timeouts
+remains open.

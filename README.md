@@ -119,8 +119,10 @@ The test compares all 60 decoded frames with a software reference. It uses
 short output. See the [native deployment record](PROGRESS.md#regular-kernel-deployment).
 
 The FFmpeg capture-startup patch passed 40 unpaced Venus trials on each of
-FFmpeg 9.0.2 and 9.1. A local `ffmpeg 2:9.1-2.1` package keeps the Arch Linux ARM
-feature set and can be added to `out/repo/aarch64/` before building the rootfs.
+FFmpeg 9.0.2 and 9.1. Run `scripts/build-packages.sh --with-ffmpeg` to build the
+local `ffmpeg 2:9.1-2.1` package alongside the Qualcomm packages. The build pins
+the Arch Linux ARM recipe and the FFmpeg source archive. The rootfs builder
+picks up the result from `out/repo/aarch64/`.
 See the [build and test record](PROGRESS.md#ffmpeg-capture-startup-2026-12-01).
 
 Pass `seek-h264` or `seek-h265` to exercise GStreamer seeking on a synthetic 720p MP4.

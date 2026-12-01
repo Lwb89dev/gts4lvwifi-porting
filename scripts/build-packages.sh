@@ -3,7 +3,7 @@
 # (docker + qemu-user), into out/repo/aarch64 with a repository database.
 # Does not touch the tablet and installs nothing on this PC.
 #
-#   scripts/build-packages.sh
+#   scripts/build-packages.sh [--with-ffmpeg]
 #
 # The build image is made once from the verified Arch Linux ARM tarball: the
 # keyring, base-devel and meson, and an unprivileged user. Sources are
@@ -13,6 +13,14 @@ set -euo pipefail
 root=$(CDPATH='' cd -- "$(dirname "$0")/.." && pwd)
 cd "$root"
 out=$root/out/repo/aarch64
+ffmpeg_mount=()
+case "$#:${1:-}" in
+0:) ;;
+1:--with-ffmpeg)
+	ffmpeg_patch=$root/device/gts4lvwifi/rootfs/patches/ffmpeg/0001-wait-for-v4l2-capture-setup.patch
+	ffmpeg_mount=(-v "$ffmpeg_patch:/ffmpeg-patch/0001-wait-for-v4l2-capture-setup.patch:ro") ;;
+*) printf 'Usage: %s [--with-ffmpeg]\n' "$0" >&2; exit 2 ;;
+esac
 
 sha=$(awk '$1 == "ArchLinuxARM-aarch64-latest.tar.gz" { print $3 }' rootfs.lock)
 base=gts4lv-alarm-base:${sha%"${sha#????????}"}
@@ -47,6 +55,7 @@ d run --rm --platform linux/arm64 \
 	-v "$out:/out" \
 	-v gts4lv-pkgcache:/var/cache/pacman/pkg \
 	-v gts4lv-srccache:/srccache \
+	"${ffmpeg_mount[@]}" \
 	"$build" bash /packages/build-inside.sh "$(id -u):$(id -g)"
 
 (cd "$out" && sha256sum ./*.pkg.tar.zst > SHA256)
